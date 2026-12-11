@@ -1,0 +1,15 @@
+{
+  "indexes": [
+    {"collectionGroup": "posts", "queryScope": "COLLECTION", "fields": [{"fieldPath": "status", "order": "ASCENDING"}, {"fieldPath": "created", "order": "DESCENDING"}]},
+    {"collectionGroup": "posts", "queryScope": "COLLECTION", "fields": [{"fieldPath": "status", "order": "ASCENDING"}, {"fieldPath": "created", "order": "ASCENDING"}]},
+    {"collectionGroup": "posts", "queryScope": "COLLECTION", "fields": [{"fieldPath": "owner", "order": "ASCENDING"}, {"fieldPath": "created", "order": "DESCENDING"}]},
+    {"collectionGroup": "mentorship", "queryScope": "COLLECTION", "fields": [{"fieldPath": "owner", "order": "ASCENDING"}, {"fieldPath": "created", "order": "DESCENDING"}]},
+    {"collectionGroup": "mentorship", "queryScope": "COLLECTION", "fields": [{"fieldPath": "status", "order": "ASCENDING"}, {"fieldPath": "created", "order": "ASCENDING"}]},
+    {"collectionGroup": "moderatorApplications", "queryScope": "COLLECTION", "fields": [{"fieldPath": "status", "order": "ASCENDING"}, {"fieldPath": "created", "order": "ASCENDING"}]},
+    {"collectionGroup": "reports", "queryScope": "COLLECTION", "fields": [{"fieldPath": "resolved", "order": "ASCENDING"}, {"fieldPath": "created", "order": "ASCENDING"}]}
+  ],
+  "fieldOverrides": [
+    {"collectionGroup": "prayers", "fieldPath": "owner", "indexes": [{"order": "ASCENDING", "queryScope": "COLLECTION_GROUP"}]},
+    {"collectionGroup": "deletions", "fieldPath": "expireAt", "ttl": true, "indexes": []}
+  ]
+}

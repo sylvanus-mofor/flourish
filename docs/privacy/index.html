@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="How Flourish handles your private journal, online account, prayer wall activity and privacy choices.">
+  <title>Privacy Policy | Flourish</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --page: #f4f4f5;
+      --surface: #ffffff;
+      --text: #171b22;
+      --muted: #434b58;
+      --indigo: #3b4a8a;
+      --indigo-tint: #f1f3f9;
+      --gold: #845f1f;
+      --gold-tint: #fcf8ee;
+      --space-sm: .5rem;
+      --space-md: 1rem;
+      --space-lg: 2rem;
+      --radius: 1rem;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --page: #09090b;
+        --surface: #18181b;
+        --text: #f4f5f7;
+        --muted: #a7afbd;
+        --indigo: #bec9e6;
+        --indigo-tint: #222c52;
+        --gold: #d7b246;
+        --gold-tint: #423113;
+      }
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--page);
+      color: var(--text);
+      font: 400 1rem / 1.65 system-ui, sans-serif;
+      overflow-wrap: anywhere;
+    }
+    .shell {
+      max-width: 48rem;
+      margin-inline: auto;
+      padding: var(--space-lg) var(--space-md);
+    }
+    main { display: grid; gap: var(--space-md); }
+    .panel {
+      padding: var(--space-lg);
+      border-radius: var(--radius);
+      background: var(--surface);
+    }
+    h1, h2, strong, .brand { font-weight: 600; }
+    h1, h2 { margin: 0; color: var(--indigo); line-height: 1.25; }
+    h1 { font-size: 1.75rem; }
+    h2 { font-size: 1.25rem; }
+    p, ul, ol { margin: var(--space-md) 0 0; }
+    ul, ol { padding-inline-start: var(--space-lg); }
+    li + li { margin-block-start: var(--space-sm); }
+    a { color: var(--indigo); text-underline-offset: .18em; }
+    a:focus-visible, [tabindex="-1"]:focus-visible {
+      outline: 2px solid var(--indigo);
+      outline-offset: 3px;
+    }
+    [id] { scroll-margin-block-start: var(--space-md); }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: var(--space-sm);
+      margin: 0 0 var(--space-md);
+      color: var(--indigo);
+    }
+    .brand svg {
+      flex: none;
+      width: var(--space-lg);
+      height: var(--space-lg);
+      padding: var(--space-sm);
+      border-radius: 50%;
+      color: var(--gold);
+      background: var(--gold-tint);
+    }
+    .meta, footer { color: var(--muted); font-size: .875rem; }
+    .summary { background: var(--indigo-tint); }
+    footer { padding-block-start: var(--space-md); }
+    .skip-link {
+      position: absolute;
+      inset-block-start: var(--space-sm);
+      inset-inline-start: var(--space-md);
+      padding: var(--space-sm) var(--space-md);
+      background: var(--surface);
+    }
+    .skip-link:not(:focus) { clip-path: inset(50%); }
+
+    @media (max-width: 36rem) {
+      .shell, .panel { padding: var(--space-md); }
+    }
+
+    @media print {
+      :root {
+        color-scheme: light;
+        --page: #fff;
+        --surface: #fff;
+        --text: #171b22;
+        --muted: #434b58;
+        --indigo: #3b4a8a;
+      }
+      .shell, .panel, footer { padding: 0; }
+      .skip-link, nav { display: none; }
+      h1, h2 { break-after: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to policy</a>
+  <div class="shell">
+    <header>
+      <p class="brand">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 21v-9m0 4C6 16 3 12 3 7c5 0 9 3 9 9Zm0-4c0-5 4-8 9-8 0 5-4 8-9 8Z"/>
+        </svg>
+        Flourish
+      </p>
+    </header>
+    <main id="main" tabindex="-1">
+      <section class="panel" aria-labelledby="policy-title">
+        <h1 id="policy-title">Privacy Policy</h1>
+        <p class="meta">Last updated <time datetime="2026-12-11">December 11, 2026</time></p>
+        <p>CareO'Clock operates Flourish for Android and is responsible for how Flourish handles personal information. This policy covers the app, its online features and this policy page.</p>
+      </section>
+
+      <section class="panel summary" aria-labelledby="summary">
+        <h2 id="summary">Your journal stays on your device</h2>
+        <p>You can use Flourish's offline features without an account. Your private journal and Bible notes are not sent to Flourish's servers. A prayer request you choose to submit to the prayer wall is different: it is sent for review and can be shown to other members if approved.</p>
+      </section>
+
+      <nav class="panel" aria-labelledby="contents">
+        <h2 id="contents">On this page</h2>
+        <ul>
+          <li><a href="#on-device">Information on your device</a></li>
+          <li><a href="#online">Accounts and online features</a></li>
+          <li><a href="#purchases">Purchases and sponsored access</a></li>
+          <li><a href="#providers">Service providers and other disclosures</a></li>
+          <li><a href="#deletion">Retention and account deletion</a></li>
+          <li><a href="#rights">Your privacy choices and rights</a></li>
+          <li><a href="#children">Children's privacy</a></li>
+          <li><a href="#contact">Contact and policy changes</a></li>
+        </ul>
+      </nav>
+
+      <section class="panel" aria-labelledby="on-device">
+        <h2 id="on-device">Information on your device</h2>
+        <p>Flourish stores your private journal, Bible notes and bookmarks, reading activity, settings and devotional progress on your device to provide its offline features. Free-text input used for personal suggestions is processed on your device. Flourish does not sync this private information to Firebase and disables Android app backup.</p>
+        <p>Flourish also stores a local copy of some online content for signed-in users. Community and mentorship actions can be queued on your device and sent when you reconnect. This does not upload your private journal or Bible notes.</p>
+      </section>
+
+      <section class="panel" aria-labelledby="online">
+        <h2 id="online">Accounts and online features</h2>
+        <ul>
+          <li><strong>Accounts.</strong> To sign in, you can use email and password or Google sign-in where available. Firebase Authentication handles credentials, your email address and an account identifier. We use account information to verify email addresses, manage sign-in and support password resets.</li>
+          <li><strong>Prayer wall.</strong> We store your community name, the prayer requests you submit and records of community actions such as marking a request prayed or reporting a post. Moderators review requests before publication. Signed-in members with access to the wall can see approved requests and the community name shown with them. If you mark a request prayed, its author can see your community name and any city or country you choose to share. Flourish does not use GPS for this feature.</li>
+          <li><strong>Moderation and safety.</strong> Authorized moderators can review requests, reports and moderator applications, including reasons you submit. We use this information to review content, manage moderator access, limit misuse and keep records of moderation decisions.</li>
+          <li><strong>Mentorship.</strong> If you submit a mentorship request, we store what you tell us and the status of your request so moderators can review it and arrange a match. If you follow an external booking link, the booking provider handles the information you enter there under its own privacy policy.</li>
+          <li><strong>Support.</strong> If you email us, we use your address and the information you provide to respond and handle your request.</li>
+        </ul>
+        <p>Prayer requests and mentorship messages can reveal sensitive information such as religious beliefs or health details. Share only what you want the intended audience to see. Do not post another person's identifying details. Other members may copy information they can see.</p>
+      </section>
+
+      <section class="panel" aria-labelledby="purchases">
+        <h2 id="purchases">Purchases and sponsored access</h2>
+        <p>Google Play processes Flourish Supporter subscriptions and one-time gifts. Flourish receives purchase tokens and related product and entitlement information to verify purchases, restore access and manage sponsored months. Google Play handles your payment details. Flourish does not receive your full payment card number.</p>
+      </section>
+
+      <section class="panel" aria-labelledby="providers">
+        <h2 id="providers">Service providers and other disclosures</h2>
+        <ul>
+          <li><strong>Google Firebase</strong> provides authentication, cloud functions and the database used for online information.</li>
+          <li><strong>Google Play and Google Sign-In</strong> process purchases and sign-in information for the features you use. Google's handling of information is described in the <a href="https://policies.google.com/privacy">Google Privacy Policy</a>.</li>
+          <li><strong>GitHub Pages</strong> hosts this policy. This page does not set cookies, run analytics or load third-party assets. The host may process technical connection information such as your IP address to serve and secure the site. See the <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub General Privacy Statement</a>.</li>
+        </ul>
+        <p>We do not sell personal information or share it for targeted advertising. We may disclose information if required by law or when necessary to protect people, enforce our rules or respond to fraud or abuse. Service providers may process information in countries other than yours.</p>
+        <p>Flourish uses encrypted connections and restricts online features to authorized accounts. No storage or transmission method can guarantee complete security.</p>
+      </section>
+
+      <section class="panel" aria-labelledby="deletion">
+        <h2 id="deletion">Retention and account deletion</h2>
+        <p>We keep online information while your account is active as needed to provide the features you use, manage purchases and moderate the community. We remove account data within seven days of a confirmed deletion request unless we are required by law to retain specific records.</p>
+        <ol>
+          <li>In Flourish, open <strong>Prayer wall</strong> and tap your account icon.</li>
+          <li>Choose <strong>Delete online account</strong>, then confirm with <strong>Delete account</strong>. If prompted, sign out and sign back in before trying again.</li>
+          <li>If you cannot use the app, <a href="mailto:careoclockmedicals@gmail.com?subject=Flourish%20account%20deletion">email CareO'Clock to request account deletion</a> from the email address associated with your Flourish account. We may need to verify that the account is yours. Do not send your password.</li>
+        </ol>
+        <p>Account deletion removes your sign-in account, community profile, prayer wall activity, mentorship requests and Flourish purchase verification records linked to the account. It does not remove your private journal or Bible notes from your device, copies saved by other people or records held independently by Google Play. Cancel any active subscription separately in Google Play to stop future renewals.</p>
+      </section>
+
+      <section class="panel" aria-labelledby="rights">
+        <h2 id="rights">Your privacy choices and rights</h2>
+        <p>You can use the offline features without signing in, edit your community profile and remove your optional city or country in the app. To remove information stored only on your device, delete individual entries where available or clear Flourish's app storage in Android settings. Clearing app storage or uninstalling does not delete your online account.</p>
+        <p>Depending on where you live, you may have the right to access, correct, delete or receive a copy of personal information, object to or restrict certain processing, withdraw consent where we rely on it or complain to your local privacy regulator. Contact us to make a request.</p>
+        <p>Where local law requires a legal basis, we process data to provide the features you request, to pursue legitimate interests in keeping the app secure and moderating the community where those interests are not overridden by your rights, to comply with the law and with your consent where required.</p>
+      </section>
+
+      <section class="panel" aria-labelledby="children">
+        <h2 id="children">Children's privacy</h2>
+        <p>Flourish is intended for people aged 13 and older and is not directed to children under 13. Where local law sets a higher age for using an online service without permission, a parent or guardian must provide permission as required. We do not knowingly collect personal information from children under 13. If you believe a child under 13 has sent us personal information, contact us so we can remove it.</p>
+      </section>
+
+      <section class="panel" aria-labelledby="contact">
+        <h2 id="contact">Contact and policy changes</h2>
+        <p>Email CareO'Clock at <a href="mailto:careoclockmedicals@gmail.com">careoclockmedicals@gmail.com</a> for privacy questions or requests.</p>
+        <p>We will post changes here, update the date at the top of this page and provide additional notice when required by law.</p>
+      </section>
+    </main>
+    <footer>Flourish for Android</footer>
+  </div>
+</body>
+</html>

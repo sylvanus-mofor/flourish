@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.Flourish" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#F4F4F5</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:colorAccent">#3B4A8A</item>
+    </style>
+</resources>

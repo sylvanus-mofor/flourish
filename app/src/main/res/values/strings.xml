@@ -1,0 +1,5 @@
+<resources>
+    <string name="widget_daily_verse_label">Today\'s verse</string>
+    <string name="widget_daily_verse_description">Shows today\'s Scripture verse on your home screen.</string>
+    <string name="widget_pin_preview_hint">On Pixel: tap preview, then + Add</string>
+</resources>

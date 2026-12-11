@@ -1,0 +1,50 @@
+# Local editor and assistant data
+/.*/
+!/.github/
+/.github/skills/
+/.github/copilot-instructions.md
+*.iml
+/data/skills/
+/skills/
+/skills-lock.json
+
+# Local product notes and concept images
+/flourish.md
+/Flourish app.png
+/Flourish app.webp
+
+# Build outputs and installed dependencies
+build/
+node_modules/
+__pycache__/
+*.pyc
+*.apk
+*.aab
+*.log
+*.db-shm
+*.db-wal
+*.db-journal
+
+# Environment, Firebase and signing configuration
+local.properties
+keystore.properties
+signing.properties
+secrets.properties
+google-services.json
+.firebaserc
+.firebase/
+.runtimeconfig.json
+.env*
+.secret*
+.npmrc
+service-account*.json
+*serviceAccount*.json
+*firebase-adminsdk*.json
+application_default_credentials.json
+*credentials*.json
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
