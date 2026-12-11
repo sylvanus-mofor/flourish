@@ -6,6 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <meta name="description" content="How Flourish handles your private journal, online account, prayer wall activity and privacy choices.">
   <title>Privacy Policy | Flourish</title>
+  <link rel="icon" href="flourish.webp" type="image/webp">
   <style>
     :root {
       color-scheme: light dark;
@@ -16,7 +17,6 @@
       --indigo: #3b4a8a;
       --indigo-tint: #f1f3f9;
       --gold: #845f1f;
-      --gold-tint: #fcf8ee;
       --space-sm: .5rem;
       --space-md: 1rem;
       --space-lg: 2rem;
@@ -32,7 +32,6 @@
         --indigo: #bec9e6;
         --indigo-tint: #222c52;
         --gold: #d7b246;
-        --gold-tint: #423113;
       }
     }
 
@@ -75,14 +74,31 @@
       margin: 0 0 var(--space-md);
       color: var(--indigo);
     }
-    .brand svg {
+    .brand img {
       flex: none;
       width: var(--space-lg);
       height: var(--space-lg);
-      padding: var(--space-sm);
-      border-radius: 50%;
-      color: var(--gold);
-      background: var(--gold-tint);
+      border-radius: var(--space-sm);
+    }
+    nav ul {
+      list-style: none;
+      padding-inline-start: 0;
+    }
+    nav a {
+      display: grid;
+      align-items: start;
+      grid-template-columns: var(--space-md) 1fr;
+      gap: var(--space-sm);
+    }
+    nav svg {
+      width: var(--space-md);
+      height: var(--space-md);
+      margin-block-start: .3em;
+      fill: none;
+      stroke: var(--gold);
+      stroke-width: 1.75;
+      stroke-linecap: round;
+      stroke-linejoin: round;
     }
     .meta, footer { color: var(--muted); font-size: .875rem; }
     .summary { background: var(--indigo-tint); }
@@ -120,9 +136,7 @@
   <div class="shell">
     <header>
       <p class="brand">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M12 21v-9m0 4C6 16 3 12 3 7c5 0 9 3 9 9Zm0-4c0-5 4-8 9-8 0 5-4 8-9 8Z"/>
-        </svg>
+        <img src="flourish.webp" alt="" width="32" height="32">
         Flourish
       </p>
     </header>
@@ -140,15 +154,39 @@
 
       <nav class="panel" aria-labelledby="contents">
         <h2 id="contents">On this page</h2>
-        <ul>
-          <li><a href="#on-device">Information on your device</a></li>
-          <li><a href="#online">Accounts and online features</a></li>
-          <li><a href="#purchases">Purchases and sponsored access</a></li>
-          <li><a href="#providers">Service providers and other disclosures</a></li>
-          <li><a href="#deletion">Retention and account deletion</a></li>
-          <li><a href="#rights">Your privacy choices and rights</a></li>
-          <li><a href="#children">Children's privacy</a></li>
-          <li><a href="#contact">Contact and policy changes</a></li>
+        <ul role="list">
+          <li><a href="#on-device">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></svg>
+            <span>Information on your device</span>
+          </a></li>
+          <li><a href="#online">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0Z"/></svg>
+            <span>Accounts and online features</span>
+          </a></li>
+          <li><a href="#purchases">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20m-16 5h4"/></svg>
+            <span>Purchases and sponsored access</span>
+          </a></li>
+          <li><a href="#providers">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="1"/><rect x="3" y="14" width="18" height="6" rx="1"/><path d="M7 7h1m-1 10h1"/></svg>
+            <span>Service providers and other disclosures</span>
+          </a></li>
+          <li><a href="#deletion">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15m-8 4v7m4-7v7"/></svg>
+            <span>Retention and account deletion</span>
+          </a></li>
+          <li><a href="#rights">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3 8 8 11 5-3 8-6 8-11V5Z"/><path d="m8 12 3 3 5-6"/></svg>
+            <span>Your privacy choices and rights</span>
+          </a></li>
+          <li><a href="#children">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9 14a3.5 3.5 0 0 0 6 0m-6-4h.01m5.99 0h.01"/></svg>
+            <span>Children's privacy</span>
+          </a></li>
+          <li><a href="#contact">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="m3 7 9 7 9-7"/></svg>
+            <span>Contact and policy changes</span>
+          </a></li>
         </ul>
       </nav>
 
