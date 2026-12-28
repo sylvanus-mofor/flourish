@@ -1,7 +1,6 @@
 package app.flourish.prayer
 
 import android.appwidget.AppWidgetManager
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -9,12 +8,16 @@ import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -23,58 +26,37 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-internal enum class WidgetFont(val title: String, val family: String, val preview: FontFamily) {
-    SansSerif("Sans serif", "sans-serif", FontFamily.SansSerif),
-    Serif("Serif", "serif", FontFamily.Serif),
-    Monospace("Monospace", "monospace", FontFamily.Monospace)
-}
+private const val SUPPORTER_NOTICE = "This option is for Flourish Supporters. You can find Supporter under More."
+private const val FONT_PREVIEW_NOTICE = "Supporter fonts are preview only. Choose another font to add the widget, or find Supporter under More."
 
-internal enum class WidgetBackground(val percent: Int, val drawable: Int) {
-    Solid(100, R.drawable.widget_bg),
-    Soft(85, R.drawable.widget_bg_soft),
-    Translucent(70, R.drawable.widget_bg_translucent)
-}
-
-internal data class DailyVerseWidgetSettings(
-    val font: WidgetFont = WidgetFont.SansSerif,
-    val background: WidgetBackground = WidgetBackground.Solid
+@Composable
+private fun <T> OptionPanel(
+    title: String,
+    selected: T,
+    options: List<T>,
+    name: (T) -> String,
+    locked: (T) -> Boolean,
+    supporter: Boolean,
+    onLocked: () -> Unit,
+    selectLocked: Boolean = false,
+    onSelect: (T) -> Unit
 ) {
-    fun save(context: Context, id: Int) {
-        preferences(context).edit().putString("${id}_font", font.name)
-            .putString("${id}_background", background.name).apply()
-    }
-
-    companion object {
-        private fun preferences(context: Context) = context.getSharedPreferences("dailyVerseWidgets", Context.MODE_PRIVATE)
-
-        fun read(context: Context, id: Int): DailyVerseWidgetSettings {
-            val prefs = preferences(context)
-            return fromNames(prefs.getString("${id}_font", null), prefs.getString("${id}_background", null))
-        }
-
-        fun fromNames(font: String?, background: String?): DailyVerseWidgetSettings {
-            return DailyVerseWidgetSettings(
-                WidgetFont.entries.firstOrNull { it.name == font } ?: WidgetFont.SansSerif,
-                WidgetBackground.entries.firstOrNull { it.name == background } ?: WidgetBackground.Solid
-            )
-        }
-
-        fun remove(context: Context, ids: IntArray) {
-            val editor = preferences(context).edit()
-            ids.forEach { id -> editor.remove("${id}_font").remove("${id}_background") }
-            editor.apply()
-        }
+    Panel(title) {
+        Picker(
+            name(selected), options, name, showChevron = true,
+            premium = { locked(it) && !supporter }
+        ) { if (locked(it) && !supporter && !selectLocked) onLocked() else onSelect(it) }
     }
 }
-
-internal fun Context.ownsVerseWidget(id: Int): Boolean =
-    id != AppWidgetManager.INVALID_APPWIDGET_ID &&
-        AppWidgetManager.getInstance(this).getAppWidgetInfo(id)?.provider ==
-        ComponentName(this, DailyVerseWidgetProvider::class.java)
 
 class DailyVerseWidgetConfiguration : ComponentActivity() {
     companion object {
@@ -94,82 +76,147 @@ class DailyVerseWidgetConfiguration : ComponentActivity() {
             finish()
             return
         }
+        val app = application as FlourishApp
         val saved = if (pinFromApp) DailyVerseWidgetSettings() else DailyVerseWidgetSettings.read(this, id)
+        val fixedSize = if (pinFromApp) null
+        else WidgetSize.of(AppWidgetManager.getInstance(this).getAppWidgetInfo(id)?.provider)
         val pinSupported = AppWidgetManager.getInstance(this).isRequestPinAppWidgetSupported
         setContent {
             FlourishTheme(savedAppearance()) {
-                var font by rememberSaveable { mutableStateOf(saved.font) }
-                var background by rememberSaveable { mutableStateOf(saved.background) }
-                var saving by remember { mutableStateOf(false) }
-                var error by rememberSaveable { mutableStateOf<String?>(null) }
-                val scope = rememberCoroutineScope()
-                Page("Today's verse") {
-                    Panel("Verse font") {
-                        Picker(font.title, WidgetFont.entries, WidgetFont::title, showChevron = true) { font = it }
-                    }
-                    Panel("Background opacity") {
-                        Picker("${background.percent}%", WidgetBackground.entries, { "${it.percent}%" }, showChevron = true) {
-                            background = it
-                        }
-                    }
-                    Panel("Preview") {
-                        val shape = RoundedCornerShape(FlourishTokens.Radius.Medium)
-                        Box(
-                            Modifier.fillMaxWidth().background(FlourishTokens.PrimaryIndicator, shape)
-                                .padding(FlourishTokens.Spacing.Small)
-                        ) {
-                            Text(
-                                "Make room to be still.",
-                                Modifier.fillMaxWidth()
-                                    .background(Color.White.copy(alpha = background.percent / 100f), shape)
-                                    .padding(FlourishTokens.Spacing.Medium),
-                                color = FlourishPalette.Light.textPrimary,
-                                fontFamily = font.preview,
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                        }
-                    }
-                    if (pinFromApp) {
-                        Text(
-                            if (pinSupported) "On Pixel Launcher, tap the widget preview, then tap + Add. Other launchers may show a different confirmation."
-                            else "This launcher doesn't support adding widgets from Flourish. Add Today's verse from the home screen Widgets menu to customize it."
-                        )
-                    }
-                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    Action(
-                        when {
-                            saving -> "Saving..."
-                            pinFromApp -> "Continue to launcher"
-                            else -> "Save widget"
-                        },
-                        !saving && (!pinFromApp || pinSupported)
-                    ) {
-                        val settings = DailyVerseWidgetSettings(font, background)
-                        saving = true
-                        error = null
-                        scope.launch {
-                            try {
-                                if (pinFromApp) {
-                                    if (DailyVerseWidgetProvider.requestPin(this@DailyVerseWidgetConfiguration, settings)) finish()
-                                    else error = "Couldn't open the launcher prompt. Add Today's verse from the home screen Widgets menu."
-                                } else {
-                                    DailyVerseWidgetProvider.configure(this@DailyVerseWidgetConfiguration, id, settings)
-                                    setResult(RESULT_OK, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id))
-                                    finish()
-                                }
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                Log.w("Flourish", "Couldn't update the verse widget", e)
-                                error = "Couldn't update the widget. Try again."
-                            } finally {
-                                saving = false
-                            }
-                        }
-                    }
-                    PressTextButton(::finish, enabled = !saving) { Text("Cancel") }
+                var supporterState by remember { mutableStateOf<Boolean?>(null) }
+                LaunchedEffect(Unit) { supporterState = withContext(Dispatchers.IO) { app.isSupporter() } }
+                val supporter = supporterState
+                when {
+                    supporter == null -> Page("Today's verse") {}
+                    else -> Editor(id, pinFromApp, pinSupported, fixedSize, saved, supporter)
                 }
             }
+        }
+    }
+
+    @Composable
+    private fun Editor(
+        id: Int,
+        pinFromApp: Boolean,
+        pinSupported: Boolean,
+        fixedSize: WidgetSize?,
+        saved: DailyVerseWidgetSettings,
+        supporter: Boolean
+    ) {
+        var size by rememberSaveable { mutableStateOf(fixedSize ?: WidgetSize.Standard) }
+        var font by rememberSaveable { mutableStateOf(saved.font) }
+        var theme by rememberSaveable { mutableStateOf(saved.theme) }
+        var alignment by rememberSaveable { mutableStateOf(saved.alignment) }
+        var showDate by rememberSaveable { mutableStateOf(saved.showDate) }
+        var background by rememberSaveable { mutableStateOf(saved.background) }
+        var saving by remember { mutableStateOf(false) }
+        var error by rememberSaveable { mutableStateOf<String?>(null) }
+        var notice by rememberSaveable { mutableStateOf<String?>(null) }
+        val scope = rememberCoroutineScope()
+        val locked = { notice = SUPPORTER_NOTICE }
+        Page("Today's verse") {
+            if (pinFromApp) OptionPanel("Widget size", size, WidgetSize.entries, WidgetSize::title, { false }, supporter, locked) {
+                notice = null
+                size = it
+            }
+            OptionPanel("Verse font", font, WidgetFont.entries, WidgetFont::title, { it.supporter }, supporter, locked, selectLocked = true) {
+                error = null
+                notice = if (it.supporter && !supporter) FONT_PREVIEW_NOTICE else null
+                font = it
+            }
+            OptionPanel("Theme", theme, WidgetTheme.entries, WidgetTheme::title, { it.supporter }, supporter, locked) {
+                notice = null
+                theme = it
+            }
+            OptionPanel("Text alignment", alignment, WidgetAlignment.entries, WidgetAlignment::title, { false }, supporter, locked) {
+                notice = null
+                alignment = it
+            }
+            // Compact and Strip widgets have no header row, so there is no date to show or hide.
+            if (size.showHeader) OptionPanel("Date", showDate, listOf(true, false), { if (it) "Show date" else "Hide date" }, { false }, supporter, locked) {
+                notice = null
+                showDate = it
+            }
+            OptionPanel("Background opacity", background, WidgetBackground.entries, { "${it.percent}%" }, { false }, supporter, locked) {
+                background = it
+            }
+            Panel("Preview") {
+                val shape = RoundedCornerShape(FlourishTokens.Radius.Medium)
+                Box(
+                    Modifier.fillMaxWidth().background(FlourishTokens.PrimaryIndicator, shape)
+                        .padding(FlourishTokens.Spacing.Small)
+                ) {
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .background(Color(theme.background).copy(alpha = background.alpha / 255f), shape)
+                            .padding(FlourishTokens.Spacing.Medium),
+                        verticalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)
+                    ) {
+                        if (showDate && size.showHeader) {
+                            Text(
+                                LocalDate.now().format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault())),
+                                Modifier.fillMaxWidth(),
+                                color = Color(theme.date),
+                                textAlign = TextAlign.End,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        Text(
+                            "Make room to be still.",
+                            Modifier.fillMaxWidth(),
+                            color = Color(theme.verse),
+                            fontFamily = font.preview,
+                            textAlign = alignment.textAlign,
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                    }
+                }
+            }
+            notice?.let { Text(it, color = FlourishTokens.TextSecondary) }
+            if (pinFromApp) {
+                Text(
+                    if (pinSupported) "On Pixel Launcher, tap the widget preview, then tap + Add. Other launchers may show a different confirmation."
+                    else "This launcher doesn't support adding widgets from Flourish. Add Today's verse from the home screen Widgets menu to customize it."
+                )
+            }
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            Action(
+                when {
+                    saving -> "Saving..."
+                    pinFromApp -> "Continue to launcher"
+                    else -> "Save widget"
+                },
+                !saving && (!pinFromApp || pinSupported)
+            ) {
+                if (font.supporter && !supporter) {
+                    notice = null
+                    error = FONT_PREVIEW_NOTICE
+                    return@Action
+                }
+                val settings = DailyVerseWidgetSettings(font, background, theme, alignment, showDate)
+                saving = true
+                error = null
+                scope.launch {
+                    try {
+                        if (pinFromApp) {
+                            if (DailyVerseWidgetProvider.requestPin(this@DailyVerseWidgetConfiguration, settings, size)) finish()
+                            else error = "Couldn't open the launcher prompt. Add Today's verse from the home screen Widgets menu."
+                        } else {
+                            DailyVerseWidgetProvider.configure(this@DailyVerseWidgetConfiguration, id, settings)
+                            setResult(RESULT_OK, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id))
+                            finish()
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w("Flourish", "Couldn't update the verse widget", e)
+                        error = "Couldn't update the widget. Try again."
+                    } finally {
+                        saving = false
+                    }
+                }
+            }
+            PressTextButton(::finish, enabled = !saving) { Text("Cancel") }
         }
     }
 }

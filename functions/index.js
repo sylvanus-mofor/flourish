@@ -1,11 +1,11 @@
 const {initializeApp} = require('firebase-admin/app');
 const {getAuth} = require('firebase-admin/auth');
-const {getFirestore} = require('firebase-admin/firestore');
+const {getFirestore, FieldValue} = require('firebase-admin/firestore');
 const {onCall, HttpsError} = require('firebase-functions/v2/https');
 const {logger} = require('firebase-functions');
 const {GoogleAuth} = require('google-auth-library');
 const {
-  text, postId, profile, entitlement, oneTimeEntitlement, sponsoredGrant,
+  text, postId, profile, photoUrl, photoChoice, entitlement, oneTimeEntitlement, sponsoredGrant,
   stableHash, packageName, product, sponsorProduct, supportProduct, sponsoredClaimCooldownMs
 } = require('./policy');
 
@@ -105,9 +105,23 @@ async function consumeOneTimePlay(productId, token) {
   }
 }
 
-async function currentPlus(uid) {
+const complimentaryUntil = 4_102_444_800_000;
+
+// Only the account whose verified email matches OWNER_EMAIL (functions/.env) receives Supporter without a subscription.
+function isOwner(request) {
+  const owner = process.env.OWNER_EMAIL?.trim().toLowerCase();
+  const token = request?.auth?.token;
+  return Boolean(owner) && token?.email_verified === true && token.email?.toLowerCase() === owner;
+}
+
+// The grant is stored so every entitlement check sees it.
+async function currentPlus(uid, request) {
   const ref = plusRef(uid);
-  const stored = (await ref.get()).data();
+  let stored = (await ref.get()).data();
+  if (isOwner(request) && !activePlus(stored)) {
+    stored = {source: 'granted', expires: complimentaryUntil, checkUntil: complimentaryUntil};
+    await ref.set(stored);
+  }
   if (!stored || stored.source === 'sponsored' || stored.checkUntil > Date.now()) return stored;
   if (stored.expires <= 0 || !stored.token || process.env.FUNCTIONS_EMULATOR === 'true') return stored;
   try {
@@ -123,41 +137,76 @@ async function currentPlus(uid) {
   }
 }
 
+const activePlus = plus => Math.min(plus?.expires ?? 0, plus?.checkUntil ?? 0) > Date.now();
+
+async function requireSupporter(request, message = 'Flourish Supporter is required.') {
+  if (!activePlus(await currentPlus(request.auth.uid, request))) {
+    throw new HttpsError('permission-denied', message);
+  }
+}
+
+async function membersById(ids) {
+  const unique = [...new Set(ids)];
+  const rows = unique.length ? await db.getAll(...unique.map(memberRef)) : [];
+  return new Map(rows.filter(row => row.exists).map(row => [row.id, row.data()]));
+}
+
 exports.profile = onCall(options, async request => {
   const uid = verified(request);
   const member = profile(request.data ?? {});
+  const choice = photoChoice(request.data?.photo);
+  let accountPhoto = '';
   try {
     const account = await getAuth().getUser(uid);
     if (account.disabled) throw new HttpsError('permission-denied', 'This account is disabled.');
+    if (choice.kind === 'account') {
+      accountPhoto = photoUrl(account.photoURL) || photoUrl(account.providerData.find(info => info.photoURL)?.photoURL);
+    }
   } catch (e) {
     if (e.code === 'auth/user-not-found') throw new HttpsError('unauthenticated', 'This account no longer exists.');
     throw e;
   }
+  if (choice.kind === 'account' && !accountPhoto) {
+    throw new HttpsError('failed-precondition', 'This account has no photo to share. Sign in with Google or upload one with Supporter.');
+  }
+  if (choice.kind === 'upload') await requireSupporter(request);
+  let saved;
   await db.runTransaction(async transaction => {
-    if ((await transaction.get(deletionRef(uid))).exists) {
-      throw new HttpsError('failed-precondition', 'This account is being deleted.');
-    }
-    transaction.set(memberRef(uid), member);
+    const [deleting, existing] = await Promise.all([transaction.get(deletionRef(uid)), transaction.get(memberRef(uid))]);
+    if (deleting.exists) throw new HttpsError('failed-precondition', 'This account is being deleted.');
+    const photo = {none: '', account: accountPhoto, keep: existing.get('photo') ?? '', upload: choice.photo}[choice.kind];
+    saved = {...member, photo};
+    transaction.set(memberRef(uid), saved);
   });
-  return memberView(member, await currentPlus(uid), request);
+  return memberView(saved, await currentPlus(uid, request), request);
 });
 
 exports.snapshot = onCall(options, async request => {
   const uid = verified(request);
   const [member, plus, visible, own, mentorship, prayed] = await Promise.all([
-    memberRef(uid).get(), currentPlus(uid),
+    memberRef(uid).get(), currentPlus(uid, request),
     db.collection('posts').where('status', '==', 'Published').orderBy('created', 'desc').limit(60).get(),
     db.collection('posts').where('owner', '==', uid).orderBy('created', 'desc').limit(60).get(),
     db.collection('mentorship').where('owner', '==', uid).orderBy('created', 'desc').limit(30).get(),
     db.collection('actions').doc(uid).collection('prayed').orderBy('created', 'desc').limit(100).get()
   ]);
-  const posts = new Map();
-  for (const row of [...visible.docs, ...own.docs]) {
-    posts.set(row.id, {...projection(row, ['author', 'text', 'created', 'status']), mine: row.get('owner') === uid});
-  }
+  const rows = [...new Map([...visible.docs, ...own.docs].map(row => [row.id, row])).values()];
+  const [authors, counts] = await Promise.all([
+    membersById(rows.map(row => row.get('owner'))),
+    Promise.all(rows.map(async row => {
+      const stored = row.get('prayerCount');
+      return typeof stored === 'number' ? stored : (await row.ref.collection('prayers').count().get()).data().count;
+    }))
+  ]);
+  const posts = rows.map((row, index) => ({
+    ...projection(row, ['author', 'text', 'created', 'status']),
+    mine: row.get('owner') === uid,
+    prayerCount: Math.max(0, counts[index]),
+    authorPhoto: authors.get(row.get('owner'))?.photo ?? ''
+  }));
   return {
     member: member.exists ? memberView(member.data(), plus, request) : null,
-    posts: [...posts.values()],
+    posts,
     mentorship: mentorship.docs.map(row => ({
       ...projection(row, ['text', 'created', 'status']),
       booking: Math.min(plus?.expires ?? 0, plus?.checkUntil ?? 0) > Date.now() ? row.get('booking') ?? '' : ''
@@ -183,6 +232,7 @@ exports.requestModerator = onCall(options, async request => {
     throw new HttpsError('failed-precondition', 'You are already a moderator.');
   }
   const reason = text(request.data?.reason, 1000, 20);
+  await requireSupporter(request, 'Moderators must be Flourish Supporters first. Become a Supporter, then apply.');
   const ref = moderatorApplicationRef(uid);
   const event = db.collection('moderatorApplicationEvents').doc();
   const now = Date.now();
@@ -221,14 +271,14 @@ exports.submit = onCall(options, async request => {
   const uid = verified(request);
   const {id: rawId, kind, target, text: body} = request.data ?? {};
   const id = postId(rawId);
-  if (!['post', 'pray', 'report', 'mentor'].includes(kind)) throw new HttpsError('invalid-argument', 'Unknown action.');
-  const value = kind === 'pray' ? '' : text(body, kind === 'report' ? 300 : 1000, 3);
+  if (!['post', 'pray', 'unpray', 'report', 'mentor'].includes(kind)) throw new HttpsError('invalid-argument', 'Unknown action.');
+  const value = kind === 'pray' || kind === 'unpray' ? '' : text(body, kind === 'report' ? 300 : 1000, 3);
   const account = db.collection('actions').doc(uid);
   const receipt = account.collection('receipts').doc(id);
-  const post = postRef(kind === 'report' || kind === 'pray' ? target : id);
+  const post = postRef(['report', 'pray', 'unpray'].includes(kind) ? target : id);
   const now = Date.now();
   const day = new Date(now).toISOString().slice(0, 10);
-  if (kind === 'mentor') await currentPlus(uid);
+  if (kind === 'mentor') await currentPlus(uid, request);
   return db.runTransaction(async transaction => {
     const previous = await transaction.get(receipt);
     if (previous.exists) return {status: previous.get('status')};
@@ -251,6 +301,15 @@ exports.submit = onCall(options, async request => {
       if (existing.exists) throw new HttpsError('invalid-argument', 'That request ID is already in use.');
       status = 'Awaiting match';
       transaction.create(ref, {owner: uid, text: value, created: now, status});
+    } else if (kind === 'unpray') {
+      const prayer = post.collection('prayers').doc(uid);
+      const [record, existing] = await Promise.all([transaction.get(post), transaction.get(prayer)]);
+      if (existing.exists) {
+        transaction.delete(prayer);
+        transaction.delete(account.collection('prayed').doc(post.id));
+        if (record.exists && typeof record.get('prayerCount') === 'number') transaction.update(post, {prayerCount: FieldValue.increment(-1)});
+      }
+      status = 'Prayer removed';
     } else {
       const record = await transaction.get(post);
       if (!record.exists || record.get('status') !== 'Published') throw new HttpsError('not-found', 'This request is no longer visible.');
@@ -260,6 +319,8 @@ exports.submit = onCall(options, async request => {
         if (!(await transaction.get(prayer)).exists) {
           transaction.create(prayer, {owner: uid, created: now});
           transaction.set(account.collection('prayed').doc(post.id), {created: now});
+          if (typeof record.get('prayerCount') === 'number') transaction.update(post, {prayerCount: FieldValue.increment(1)});
+          else transaction.update(post, {prayerCount: (await post.collection('prayers').count().get()).data().count + 1});
         }
         status = 'Prayed';
       } else {
@@ -280,13 +341,42 @@ exports.prayerReceipts = onCall(options, async request => {
   const uid = verified(request);
   const post = postRef(request.data?.post);
   const record = await post.get();
-  if (!record.exists || record.get('owner') !== uid) throw new HttpsError('not-found', 'Request not found.');
+  if (!record.exists) throw new HttpsError('not-found', 'Request not found.');
+  const owner = record.get('owner') === uid;
+  if (!owner) {
+    await requireSupporter(request);
+    if (record.get('status') !== 'Published') throw new HttpsError('not-found', 'Request not found.');
+  }
   const prayers = await post.collection('prayers').orderBy('created', 'desc').limit(100).get();
-  const members = prayers.empty ? [] : await db.getAll(...prayers.docs.map(prayer => memberRef(prayer.id)));
-  return {receipts: members.filter(member => member.exists).map(member => {
-    const {alias, city, country} = member.data();
-    return {id: stableHash(`${post.id}:${member.id}`), name: alias, place: [city, country].filter(Boolean).join(', ')};
+  const members = await membersById(prayers.docs.map(prayer => prayer.id));
+  return {receipts: prayers.docs.filter(prayer => members.has(prayer.id)).map(prayer => {
+    const {alias, city, country, photo} = members.get(prayer.id);
+    return {
+      id: stableHash(`${post.id}:${prayer.id}`),
+      name: alias,
+      photo: photo ?? '',
+      place: owner ? [city, country].filter(Boolean).join(', ') : ''
+    };
   })};
+});
+
+exports.prayerPeople = onCall(options, async request => {
+  const uid = verified(request);
+  await requireSupporter(request);
+  const ids = request.data?.posts;
+  if (!Array.isArray(ids) || ids.length > 40) throw new HttpsError('invalid-argument', 'Choose up to 40 requests.');
+  const refs = [...new Set(ids.map(postId))].map(postRef);
+  const records = refs.length ? await db.getAll(...refs) : [];
+  const visible = records.filter(row => row.exists && (row.get('status') === 'Published' || row.get('owner') === uid));
+  const prayers = await Promise.all(visible.map(row => row.ref.collection('prayers').orderBy('created', 'desc').limit(4).get()));
+  const members = await membersById(prayers.flatMap(rows => rows.docs.map(prayer => prayer.id)));
+  return {posts: visible.map((row, index) => ({
+    id: row.id,
+    people: prayers[index].docs.filter(prayer => members.has(prayer.id)).map(prayer => {
+      const {alias, photo} = members.get(prayer.id);
+      return {id: stableHash(`${row.id}:${prayer.id}`), name: alias, photo: photo ?? ''};
+    })
+  }))};
 });
 
 exports.verifyPurchase = onCall(options, async request => {
@@ -361,7 +451,7 @@ exports.sponsoredPoolStatus = onCall(options, async request => {
   const [pool, claim, plus] = await Promise.all([
     sponsoredPoolRef().get(),
     sponsoredClaimRef(uid).get(),
-    currentPlus(uid)
+    currentPlus(uid, request)
   ]);
   const available = pool.exists ? (pool.get('available') ?? 0) : 0;
   const now = Date.now();
@@ -542,6 +632,13 @@ exports.deleteAccount = onCall({...options, timeoutSeconds: 120}, async request 
     db.collection('moderatorApplications').where('reviewedBy', '==', uid).get()
   ]);
   const postReports = await Promise.all(posts.docs.map(post => db.collection('reports').where('post', '==', post.id).get()));
+  const ownedPosts = new Set(posts.docs.map(post => post.id));
+  await Promise.all(prayers.docs.map(prayer => prayer.ref.parent.parent).filter(ref => !ownedPosts.has(ref.id))
+    .map(ref => db.runTransaction(async transaction => {
+      if (typeof (await transaction.get(ref)).get('prayerCount') === 'number') {
+        transaction.update(ref, {prayerCount: FieldValue.increment(-1)});
+      }
+    })));
   await Promise.all(posts.docs.map(post => db.recursiveDelete(post.ref)));
   const writer = db.bulkWriter();
   const documents = new Map(

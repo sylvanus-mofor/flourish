@@ -37,6 +37,31 @@ function profile(value) {
   return {alias, city, country};
 }
 
+function photoUrl(value) {
+  if (typeof value !== 'string' || value.length > 500 || !URL.canParse(value)) return '';
+  const url = new URL(value);
+  return url.protocol === 'https:' && !url.username && !url.password ? url.href : '';
+}
+
+const maxUploadedPhotoChars = 12_000;
+
+function uploadedPhoto(value) {
+  const valid = typeof value === 'string' && value.length <= maxUploadedPhotoChars &&
+    /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(value);
+  const bytes = valid ? Buffer.from(value.slice(value.indexOf(',') + 1), 'base64') : Buffer.alloc(0);
+  if (bytes.length < 4 || bytes[0] !== 0xFF || bytes[1] !== 0xD8 || bytes[2] !== 0xFF) {
+    throw new HttpsError('invalid-argument', 'Choose a smaller JPEG photo.');
+  }
+  return value;
+}
+
+// none: initials, account: the sign-in provider photo, keep: the stored photo, otherwise an uploaded JPEG data URL.
+function photoChoice(value) {
+  if (value === undefined || value === 'none') return {kind: 'none'};
+  if (value === 'account' || value === 'keep') return {kind: value};
+  return {kind: 'upload', photo: uploadedPhoto(value)};
+}
+
 function entitlement(purchase, uid, now) {
   if (purchase.externalAccountIdentifiers?.obfuscatedExternalAccountId !== stableHash(uid)) {
     throw new HttpsError('permission-denied', 'This Play subscription belongs to a different Flourish account.');
@@ -75,6 +100,6 @@ function sponsoredGrant(existingPlus, lastClaimedAt, now) {
 }
 
 module.exports = {
-  text, postId, profile, entitlement, oneTimeEntitlement, sponsoredGrant,
+  text, postId, profile, photoUrl, photoChoice, entitlement, oneTimeEntitlement, sponsoredGrant,
   stableHash, packageName, product, sponsorProduct, supportProduct, sponsoredClaimCooldownMs
 };

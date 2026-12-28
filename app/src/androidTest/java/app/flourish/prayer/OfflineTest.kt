@@ -27,11 +27,12 @@ class OfflineTest {
 
     @Test fun offlineScriptureIncludesAllCuratedReferencesAndSearch() = runBlocking {
         val scripture = Scripture(context)
-        assertEquals(81, scripture.books().size)
-        assertTrue(scripture.read(Passage("GEN", 1, 1)).single().text.contains("God created"))
-        assertTrue(scripture.search("loved world").any { it.reference == "John 3:16" })
+        val version = BibleVersion.WEB
+        assertEquals(81, scripture.books(version).size)
+        assertTrue(scripture.read(Passage("GEN", 1, 1), version).single().text.contains("God created"))
+        assertTrue(scripture.search("loved world", version).any { it.reference == "John 3:16" })
         val curated = Content.devotionals + Content.categories.flatMap { Content.recommend(it, "") }
-        for (reflection in curated) assertTrue(reflection.title, scripture.read(reflection.scripture).isNotEmpty())
+        for (reflection in curated) assertTrue(reflection.title, scripture.read(reflection.scripture, version).isNotEmpty())
     }
 
     @Test fun privateJournalAndAccountScopedOutboxSurviveReopening() = runBlocking {

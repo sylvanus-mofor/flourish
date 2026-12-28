@@ -21,29 +21,45 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -52,18 +68,25 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.lerp
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 
 internal object FlourishTokens {
     val SurfacePage: Color @Composable get() = LocalFlourishPalette.current.surfacePage
@@ -102,6 +125,57 @@ internal object FlourishTokens {
         val Small = 16.dp
         val Medium = 24.dp
         val Large = 32.dp
+    }
+
+    object TopBar {
+        val Collapsed = 56.dp
+        val Expanded = 64.dp
+    }
+}
+
+/** Single-row large title: starts at 28sp and shrinks into the bar at 20sp as the page scrolls. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun FlourishLargeTopBar(
+    title: String,
+    scrollBehavior: TopAppBarScrollBehavior,
+    back: (() -> Unit)? = null,
+    actions: @Composable RowScope.() -> Unit = {}
+) {
+    val state = scrollBehavior.state
+    val density = LocalDensity.current
+    val collapsedPx = with(density) { FlourishTokens.TopBar.Collapsed.toPx() }
+    val expandedPx = with(density) { FlourishTokens.TopBar.Expanded.toPx() }
+    val typography = MaterialTheme.typography
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(FlourishTokens.SurfacePage)
+            .windowInsetsPadding(TopAppBarDefaults.windowInsets)
+            .layout { measurable, constraints ->
+                state.heightOffsetLimit = collapsedPx - expandedPx
+                val height = (expandedPx + state.heightOffset).roundToInt()
+                val placeable = measurable.measure(constraints.copy(minHeight = height, maxHeight = height))
+                layout(placeable.width, height) { placeable.place(0, 0) }
+            },
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (back != null) {
+            IconButton(onClick = back) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+            }
+        } else {
+            Spacer(Modifier.width(FlourishTokens.Spacing.Medium))
+        }
+        Text(
+            title,
+            Modifier.weight(1f).semantics { heading() },
+            color = FlourishTokens.TextPrimary,
+            style = lerp(typography.headlineMedium, typography.titleLarge, state.collapsedFraction),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        actions()
     }
 }
 
@@ -203,6 +277,7 @@ internal fun PressOutlinedButton(
     onClick: () -> Unit,
     enabled: Boolean = true,
     keepBorder: Boolean = false,
+    modifier: Modifier = Modifier,
     content: @Composable RowScope.() -> Unit
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -212,7 +287,7 @@ internal fun PressOutlinedButton(
             hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
             onClick()
         },
-        modifier = pressScale(interaction),
+        modifier = modifier.then(pressScale(interaction)),
         enabled = enabled && !LocalDialogClosing.current,
         shape = RoundedCornerShape(FlourishTokens.Radius.Medium),
         colors = ButtonDefaults.outlinedButtonColors(
@@ -228,7 +303,23 @@ internal fun PressOutlinedButton(
 }
 
 @Composable
-internal fun PressFilterChip(selected: Boolean, onClick: () -> Unit, label: @Composable () -> Unit) {
+internal fun PressIconButton(icon: ImageVector, contentDescription: String, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val hapticFeedback = LocalHapticFeedback.current
+    IconButton(
+        onClick = {
+            hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
+            onClick()
+        },
+        modifier = pressScale(interaction),
+        enabled = !LocalDialogClosing.current,
+        colors = IconButtonDefaults.iconButtonColors(contentColor = FlourishTokens.Primary),
+        interactionSource = interaction
+    ) { Icon(icon, contentDescription) }
+}
+
+@Composable
+internal fun PressFilterChip(selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, label: @Composable () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val hapticFeedback = LocalHapticFeedback.current
     FilterChip(
@@ -238,7 +329,7 @@ internal fun PressFilterChip(selected: Boolean, onClick: () -> Unit, label: @Com
             onClick()
         },
         label = label,
-        modifier = pressScale(interaction),
+        modifier = modifier.then(pressScale(interaction)),
         shape = RoundedCornerShape(FlourishTokens.Radius.Small),
         colors = FilterChipDefaults.filterChipColors(
             containerColor = FlourishTokens.SurfaceGroup,
@@ -298,6 +389,7 @@ internal fun SuccessCheckbox(checked: Boolean) {
 }
 
 private data class DialogMotion(val scale: Float, val dim: Float)
+private val DialogMaxWidth = 560.dp
 private val LocalDialogMotion = staticCompositionLocalOf { DialogMotion(1f, 0.32f) }
 
 @Composable
@@ -334,7 +426,12 @@ internal fun AppAlertDialog(
     val closing = LocalDialogClosing.current
     AlertDialog(
         onDismissRequest = { if (!closing) onDismissRequest() },
-        modifier = Modifier.graphicsLayer { scaleX = motion.scale; scaleY = motion.scale },
+        modifier = Modifier
+            .graphicsLayer { scaleX = motion.scale; scaleY = motion.scale }
+            .padding(horizontal = FlourishTokens.Spacing.Medium)
+            .widthIn(max = DialogMaxWidth)
+            .fillMaxWidth(),
+        properties = DialogProperties(usePlatformDefaultWidth = false),
         shape = RoundedCornerShape(FlourishTokens.Radius.Large),
         containerColor = FlourishTokens.SurfaceGroup,
         tonalElevation = FlourishTokens.Elevation.None,

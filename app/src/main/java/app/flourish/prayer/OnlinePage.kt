@@ -1,9 +1,12 @@
 package app.flourish.prayer
 
-import android.app.Activity
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.LocalActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.core.tween
@@ -12,27 +15,43 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Handshake
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MailOutline
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
@@ -48,7 +67,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.platform.LocalAutofillManager
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -81,6 +107,35 @@ import java.time.format.FormatStyle
 import java.util.Locale
 
 @Composable
+internal fun rememberCommunityUid(community: Community): String? {
+    var uid by remember(community) { mutableStateOf(community.uid) }
+    DisposableEffect(community) {
+        val listener = FirebaseAuth.AuthStateListener { uid = community.uid }
+        community.auth?.addAuthStateListener(listener)
+        onDispose { community.auth?.removeAuthStateListener(listener) }
+    }
+    return uid
+}
+
+internal val LocalSignedInMember = staticCompositionLocalOf<Member?> { null }
+internal val LocalOpenAccount = staticCompositionLocalOf<(() -> Unit)?> { null }
+
+/** Top-right avatar for the main tabs. Shows nothing when signed out. */
+@Composable
+internal fun AccountAction() {
+    val member = LocalSignedInMember.current ?: return
+    val open = LocalOpenAccount.current ?: return
+    val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    IconButton(
+        onClick = open,
+        modifier = pressScale(interaction).semantics { contentDescription = "Account and settings" },
+        interactionSource = interaction
+    ) {
+        PrayerAvatar(member.alias, member.photo)
+    }
+}
+
+@Composable
 internal fun OnlinePage(
     app: FlourishApp,
     plus: Boolean,
@@ -89,28 +144,29 @@ internal fun OnlinePage(
     run: RunAction,
     notify: suspend (String) -> Unit,
     tradition: Tradition = Tradition.Shared,
-    back: (() -> Unit)? = null
+    back: (() -> Unit)? = null,
+    openAccount: Boolean = false,
+    onAccountOpened: () -> Unit = {}
 ) {
     val community = app.community
-    var uid by remember(community) { mutableStateOf(community.uid) }
-    DisposableEffect(community) {
-        val listener = FirebaseAuth.AuthStateListener { uid = community.uid }
-        community.auth?.addAuthStateListener(listener)
-        onDispose { community.auth?.removeAuthStateListener(listener) }
-    }
+    val uid = rememberCommunityUid(community)
     if (!community.enabled) Page(if (plus) "Flourish Supporter" else "Prayer wall") {
-        back?.let { TextButton(it) { Text("Back") } }
+        back?.let { TextButton(it) { ActionLabel("Back", Icons.AutoMirrored.Filled.ArrowBack) } }
         Text("This build is not connected to Firebase. Offline prayer, Scripture and your journal are still available.")
     } else {
         val owner = uid
-        if (owner == null) Account(community, plus, run, notify, back)
-        else key(owner, plus) { MemberPage(app, owner, plus, now, bibleVersion, tradition, run, notify, back) }
+        if (owner == null) Account(community, plus, tradition, run, notify, back)
+        else key(owner, plus) {
+            MemberPage(app, owner, plus, now, bibleVersion, tradition, run, notify, back, openAccount, onAccountOpened)
+        }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Account(community: Community, plus: Boolean, run: RunAction, notify: suspend (String) -> Unit, back: (() -> Unit)?) {
+private fun Account(
+    community: Community, plus: Boolean, tradition: Tradition, run: RunAction, notify: suspend (String) -> Unit, back: (() -> Unit)?
+) {
     val activity = LocalActivity.current
     val googleClientId = remember(activity) {
         activity?.let {
@@ -125,10 +181,15 @@ private fun Account(community: Community, plus: Boolean, run: RunAction, notify:
     var busy by remember { mutableStateOf(false) }
     val hasGoogle = activity != null && !googleClientId.isNullOrBlank()
     val reducedMotion = LocalReduceMotion.current
+    val autofill = LocalAutofillManager.current
     val signIn: (Boolean) -> Unit = { register ->
         run {
             busy = true
-            try { notify(community.account(email.trim(), password, register)) }
+            try {
+                val message = community.account(email.trim(), password, register)
+                autofill?.commit()
+                notify(message)
+            }
             finally { busy = false }
         }
     }
@@ -168,23 +229,34 @@ private fun Account(community: Community, plus: Boolean, run: RunAction, notify:
             }
         }
     }
-    val ready = email.contains('@') && password.length >= 8 && !busy
+    val ready = !busy
+    var signInTried by remember { mutableStateOf(false) }
+    var resetTried by remember { mutableStateOf(false) }
+    val emailValid = android.util.Patterns.EMAIL_ADDRESS.matcher(email.trim()).matches()
+    val emailError = if ((signInTried || resetTried) && !emailValid) "Enter a valid email address." else null
+    val passwordError = if (signInTried && password.length < 8) {
+        if (password.isEmpty()) "Enter your password." else "Use at least 8 characters."
+    } else null
+    val attemptSignIn: (Boolean) -> Unit = { register ->
+        signInTried = true
+        if (emailValid && password.length >= 8) {
+            signIn(register)
+            signInTried = false
+        }
+    }
+    val attemptReset: () -> Unit = {
+        resetTried = true
+        if (emailValid) {
+            resetTried = false
+            resetPassword()
+        }
+    }
     val behavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     Column(Modifier.fillMaxSize().background(FlourishTokens.SurfacePage).nestedScroll(behavior.nestedScrollConnection)) {
-        LargeTopAppBar(
-            title = { Text(if (plus) "Flourish Supporter" else "Prayer wall", Modifier.semantics { heading() }) },
-            navigationIcon = {
-                back?.let {
-                    IconButton(onClick = it) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                }
-            },
+        FlourishLargeTopBar(
+            title = if (plus) "Flourish Supporter" else "Prayer wall",
             scrollBehavior = behavior,
-            colors = TopAppBarDefaults.topAppBarColors(
-                containerColor = FlourishTokens.SurfacePage,
-                scrolledContainerColor = FlourishTokens.SurfacePage
-            )
+            back = back
         )
         LazyColumn(
             contentPadding = PaddingValues(FlourishTokens.Spacing.Medium),
@@ -197,13 +269,21 @@ private fun Account(community: Community, plus: Boolean, run: RunAction, notify:
                         style = MaterialTheme.typography.headlineSmall
                     )
                     Text(
-                        if (plus) "Sign in to access multi-day growth plans and request a verified spiritual mentor."
+                        if (plus) "Here is what Supporter adds. Sign in below to subscribe, restore a purchase or begin."
                         else "Sign in to share a request, pray for others and stay connected.",
                         color = FlourishTokens.TextSecondary,
                         style = MaterialTheme.typography.bodyLarge
                     )
+                    if (!plus) {
+                        Text(
+                            "Signing in is free. No subscription or payment required.",
+                            color = FlourishTokens.TextSecondary,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                 }
             }
+            if (plus) item { SupporterPitch(tradition) }
             if (hasGoogle && !showEmail) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)) {
@@ -233,11 +313,17 @@ private fun Account(community: Community, plus: Boolean, run: RunAction, notify:
                             }
                         }
                         Panel("Sign in with email") {
-                            Field(email, { email = it }, "Email", 254, leadingIcon = Icons.Filled.MailOutline)
+                            Field(
+                                email, { email = it }, "Email", 254, leadingIcon = Icons.Filled.MailOutline,
+                                error = emailError, keyboardType = KeyboardType.Email,
+                                contentType = ContentType.EmailAddress + ContentType.Username
+                            )
                             OutlinedTextField(
                                 value = password,
                                 onValueChange = { if (it.length <= 128) password = it },
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().semantics {
+                                    contentType = ContentType.Password + ContentType.NewPassword
+                                },
                                 label = { Text("Password") },
                                 leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
                                 trailingIcon = {
@@ -248,9 +334,10 @@ private fun Account(community: Community, plus: Boolean, run: RunAction, notify:
                                         )
                                     }
                                 },
-                                supportingText = if (password.isNotEmpty() && password.length < 8) {
-                                    { Text("Use at least 8 characters.") }
-                                } else null,
+                                supportingText = (passwordError ?: "Use at least 8 characters.".takeIf { password.isNotEmpty() && password.length < 8 })
+                                    ?.let { { Text(it) } },
+                                isError = passwordError != null,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                                 singleLine = true,
                                 shape = RoundedCornerShape(FlourishTokens.Radius.Small),
                                 colors = OutlinedTextFieldDefaults.colors(
@@ -259,15 +346,15 @@ private fun Account(community: Community, plus: Boolean, run: RunAction, notify:
                                 ),
                                 visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation()
                             )
-                            Action("Sign in", ready, icon = Icons.Filled.Lock) { signIn(false) }
+                            Action("Sign in", ready, icon = Icons.Filled.Lock) { attemptSignIn(false) }
                             Row(horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)) {
-                                TextButton({ signIn(true) }, enabled = ready) {
+                                TextButton({ attemptSignIn(true) }, enabled = ready) {
                                     Icon(Icons.Filled.PersonAdd, contentDescription = null)
                                     Spacer(Modifier.width(FlourishTokens.Spacing.XSmall))
                                     Text("Create account")
                                 }
-                                TextButton(resetPassword, enabled = email.contains('@') && !busy) {
-                                    Text("Reset password")
+                                TextButton(attemptReset, enabled = ready) {
+                                    ActionLabel("Reset password", Icons.Filled.Key)
                                 }
                             }
                         }
@@ -354,7 +441,9 @@ private fun MemberPage(
     tradition: Tradition,
     run: RunAction,
     notify: suspend (String) -> Unit,
-    back: (() -> Unit)?
+    back: (() -> Unit)?,
+    openAccount: Boolean,
+    onAccountOpened: () -> Unit
 ) {
     val store = app.database.store()
     val community = app.community
@@ -370,6 +459,7 @@ private fun MemberPage(
     var applicationStatus by remember(owner) { mutableStateOf("Checking") }
     var canApply by remember(owner) { mutableStateOf(false) }
     val behavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val openSupporter = LocalOpenSupporter.current
 
     fun refreshApplicationStatus() {
         run {
@@ -398,7 +488,13 @@ private fun MemberPage(
         }
     }
 
-    LaunchedEffect(owner) { community.schedule(owner) }
+    LaunchedEffect(owner) { community.scheduleIfStale(owner) }
+    LaunchedEffect(openAccount) {
+        if (openAccount) {
+            showAccount = true
+            onAccountOpened()
+        }
+    }
     LaunchedEffect(showAccount, owner, member?.moderator) {
         if (showAccount && !plus && member != null && member?.moderator != true) {
             refreshApplicationStatus()
@@ -406,15 +502,10 @@ private fun MemberPage(
     }
 
     Column(Modifier.fillMaxSize().background(FlourishTokens.SurfacePage).nestedScroll(behavior.nestedScrollConnection)) {
-        LargeTopAppBar(
-            title = { Text(if (plus) "Flourish Supporter" else "Prayer wall", Modifier.semantics { heading() }) },
-            navigationIcon = {
-                back?.let {
-                    IconButton(onClick = it) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                }
-            },
+        FlourishLargeTopBar(
+            title = if (plus) "Flourish Supporter" else "Prayer wall",
+            scrollBehavior = behavior,
+            back = back,
             actions = {
                 if (!plus && member?.moderator == true) {
                     IconButton(onClick = { moderation = true }) {
@@ -428,7 +519,7 @@ private fun MemberPage(
                 IconButton(onClick = { showAccount = true }) {
                     val activeMember = member
                     if (activeMember != null) {
-                        PrayerAvatar(activeMember.alias)
+                        PrayerAvatar(activeMember.alias, activeMember.photo)
                     } else {
                         Icon(
                             Icons.Filled.AccountCircle,
@@ -438,12 +529,7 @@ private fun MemberPage(
                         )
                     }
                 }
-            },
-            scrollBehavior = behavior,
-            colors = TopAppBarDefaults.topAppBarColors(
-                containerColor = FlourishTokens.SurfacePage,
-                scrolledContainerColor = FlourishTokens.SurfacePage
-            )
+            }
         )
         PullToRefreshContainer(refreshing = refreshing, onRefresh = refreshNow, modifier = Modifier.weight(1f)) {
             LazyColumn(
@@ -489,6 +575,7 @@ private fun MemberPage(
                             val actionLabel = when (action.kind) {
                                 "post" -> "prayer request"
                                 "pray" -> "prayer"
+                                "unpray" -> "prayer removal"
                                 "report" -> "report"
                                 "mentor" -> "mentorship request"
                                 else -> action.kind
@@ -502,11 +589,12 @@ private fun MemberPage(
                                                 if (action.kind == "post") store.postStatus(owner, action.id, "Queued")
                                                 if (action.kind == "mentor") store.mentorStatus(owner, action.id, "Queued")
                                                 if (action.kind == "pray") store.save(Prayed(owner, action.target))
+                                                if (action.kind == "unpray") store.unpray(owner, action.target)
                                                 store.error(action.id, "")
                                             }
                                             community.schedule(owner, periodic = false)
                                         }
-                                    }) { Text("Retry") }
+                                    }) { ActionLabel("Retry", Icons.Filled.Refresh) }
                                     TextButton({
                                         run {
                                             app.database.withTransaction {
@@ -515,23 +603,23 @@ private fun MemberPage(
                                                 store.finish(action.id)
                                             }
                                         }
-                                    }) { Text("Discard", color = FlourishTokens.Danger) }
+                                    }) { ActionLabel("Discard", Icons.Filled.Delete, color = FlourishTokens.Danger) }
                                 }
                             }
                         }
 
                         val activeMember = member
                         if (activeMember == null) {
-                            InlineProfileSetup { alias, city, country ->
+                            InlineProfileSetup(community.accountPhoto, run) { alias, city, country, photo ->
                                 run {
-                                    community.profile(alias, city, country)
+                                    community.profile(alias, city, country, photo)
                                     notify("Profile saved.")
                                 }
                             }
                         } else if (plus) {
                             Plus(app, activeMember, now, bibleVersion, tradition, run, notify)
                         } else {
-                            Wall(app, owner, now, run, notify)
+                            Wall(app, owner, now, activeMember.plusUntil > now, run, notify)
                         }
                     }
                 }
@@ -550,6 +638,8 @@ private fun MemberPage(
             onShowGuidelines = { showAccount = false; showRules = true },
             onOpenModeration = { showAccount = false; moderation = true },
             onRequestModerator = { showAccount = false; moderatorRequest = true },
+            supporter = (member?.plusUntil ?: 0) > now,
+            onBecomeSupporter = { showAccount = false; openSupporter?.invoke() },
             onSignOut = { showAccount = false; requireNotNull(community.auth).signOut() },
             onDeleteAccount = { showAccount = false; delete = true },
             onDismiss = { showAccount = false }
@@ -557,8 +647,8 @@ private fun MemberPage(
     }
 
     AnimatedDialog(editing.takeIf { it }) {
-        ProfileDialog(member, { editing = false }) { alias, city, country ->
-            run { community.profile(alias, city, country); editing = false; notify("Profile updated.") }
+        ProfileDialog(member, community.accountPhoto, (member?.plusUntil ?: 0) > now, run, { editing = false }) { alias, city, country, photo ->
+            run { community.profile(alias, city, country, photo); editing = false; notify("Profile updated.") }
         }
     }
 
@@ -569,10 +659,10 @@ private fun MemberPage(
             text = { Text("This removes your community profile, prayer wall activity and mentorship requests. Your private journal and Bible notes stay on this device. Cancel any Play subscription separately in Google Play.") },
             confirmButton = {
                 TextButton({ run { community.deleteAccount(); delete = false; notify("Account deleted.") } }) {
-                    Text("Delete account", color = FlourishTokens.Danger)
+                    ActionLabel("Delete account", Icons.Filled.Delete, color = FlourishTokens.Danger)
                 }
             },
-            dismissButton = { TextButton({ delete = false }) { Text("Cancel") } }
+            dismissButton = { TextButton({ delete = false }) { ActionLabel("Cancel", Icons.Filled.Close) } }
         )
     }
 
@@ -581,7 +671,7 @@ private fun MemberPage(
             onDismissRequest = { showRules = false },
             title = { Text("Community guidelines") },
             text = { Text("Offer prayer with kindness. Do not harass, solicit or share identifying details or medical advice. Moderators review requests before publication. Report posts that break these guidelines. If you are in immediate danger, contact local emergency services.") },
-            confirmButton = { TextButton({ showRules = false }) { Text("Close") } }
+            confirmButton = { TextButton({ showRules = false }) { ActionLabel("Close", Icons.Filled.Close) } }
         )
     }
 
@@ -609,25 +699,106 @@ private fun MemberPage(
     }
 }
 
+private fun initialPhotoChoice(member: Member?, accountPhoto: String?) = when {
+    member == null -> if (accountPhoto != null) Community.PHOTO_ACCOUNT else Community.PHOTO_NONE
+    member.photo.isBlank() -> Community.PHOTO_NONE
+    member.photo.startsWith(INLINE_PHOTO_PREFIX) -> Community.PHOTO_KEEP
+    else -> Community.PHOTO_ACCOUNT
+}
+
 @Composable
-private fun InlineProfileSetup(save: (String, String, String) -> Unit) {
+private fun PhotoChooser(
+    name: String,
+    choice: String,
+    stored: String,
+    accountPhoto: String?,
+    supporter: Boolean,
+    run: RunAction,
+    set: (String) -> Unit
+) {
+    val context = LocalContext.current
+    var cropping by remember { mutableStateOf<Bitmap?>(null) }
+    var encoding by remember { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) run { cropping = loadAvatarSource(context, uri) }
+    }
+    val shown = when (choice) {
+        Community.PHOTO_NONE -> ""
+        Community.PHOTO_ACCOUNT -> accountPhoto.orEmpty()
+        Community.PHOTO_KEEP -> stored
+        else -> choice
+    }
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        PrayerAvatar(name.ifBlank { "?" }, shown, FlourishTokens.IconSize.Large)
+        Column {
+            if (accountPhoto != null && choice != Community.PHOTO_ACCOUNT) {
+                TextButton({ set(Community.PHOTO_ACCOUNT) }) { ActionLabel("Use my Google photo", Icons.Filled.AccountCircle) }
+            }
+            if (supporter) {
+                TextButton({ picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) {
+                    ActionLabel("Upload a photo", Icons.Filled.AddAPhoto)
+                }
+            }
+            if (choice != Community.PHOTO_NONE) {
+                TextButton({ set(Community.PHOTO_NONE) }) { ActionLabel("Use my initials", Icons.Filled.Person) }
+            }
+        }
+    }
+    AnimatedDialog(cropping) { source ->
+        PhotoCropDialog(source, encoding, { cropping = null }) { x, y, side ->
+            run {
+                encoding = true
+                try {
+                    set(encodeAvatar(source, x, y, side))
+                    cropping = null
+                } finally {
+                    encoding = false
+                }
+            }
+        }
+    }
+    if (!supporter) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Filled.Lock, null, Modifier.size(FlourishTokens.IconSize.Small), tint = FlourishTokens.Secondary)
+            Text(
+                "Uploading your own photo is part of Flourish Supporter.",
+                color = FlourishTokens.TextSecondary,
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+    }
+}
+
+@Composable
+private fun InlineProfileSetup(accountPhoto: String?, run: RunAction, save: (String, String, String, String) -> Unit) {
     var alias by rememberSaveable { mutableStateOf("") }
     var city by rememberSaveable { mutableStateOf("") }
     var country by rememberSaveable { mutableStateOf("") }
     var share by rememberSaveable { mutableStateOf(false) }
+    var tried by remember { mutableStateOf(false) }
+    var photo by rememberSaveable { mutableStateOf(initialPhotoChoice(null, accountPhoto)) }
     Panel("Choose your community name") {
         Text(
-            "Use your first name and last initial. Your location stays private unless you choose to share it.",
+            "Use your first name and last initial. Your town or city stays private unless you choose to share it.",
             color = FlourishTokens.TextSecondary
         )
-        Field(alias, { alias = it }, "First name and last initial", 34)
-        Check("Share my location when I pray", share) { share = it }
+        Field(alias, { alias = it }, "First name and last initial", 34, error = if (tried && alias.isBlank()) "Enter your first name and last initial." else null)
+        PhotoChooser(alias, photo, "", accountPhoto, supporter = false, run = run) { photo = it }
+        if (alias.isNotBlank()) Text("This is how others will see you.", color = FlourishTokens.TextSecondary, style = MaterialTheme.typography.bodyMedium)
+        Check("Share my town or city when I pray", share) { share = it }
         if (share) {
-            Field(country, { country = it }, "Country", 60)
+            Field(country, { country = it }, "Country", 60, error = if (tried && country.isBlank()) "Enter your country." else null)
             Field(city, { city = it }, "Town or city (optional)", 60)
         }
-        Action("Continue", alias.isNotBlank() && (!share || country.isNotBlank()), icon = Icons.Filled.PersonAdd) {
-            save(alias.trim(), if (share) city.trim() else "", if (share) country.trim() else "")
+        Action("Continue", icon = Icons.Filled.PersonAdd) {
+            if (alias.isBlank() || (share && country.isBlank())) tried = true
+            else save(alias.trim(), if (share) city.trim() else "", if (share) country.trim() else "", photo)
         }
     }
 }
@@ -643,6 +814,8 @@ private fun AccountSettingsDialog(
     onShowGuidelines: () -> Unit,
     onOpenModeration: () -> Unit,
     onRequestModerator: () -> Unit,
+    supporter: Boolean,
+    onBecomeSupporter: () -> Unit,
     onSignOut: () -> Unit,
     onDeleteAccount: () -> Unit,
     onDismiss: () -> Unit
@@ -665,11 +838,11 @@ private fun AccountSettingsDialog(
                         horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        PrayerAvatar(member.alias)
+                        PrayerAvatar(member.alias, member.photo)
                         Column(verticalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.XSmall)) {
                             Text(member.alias, style = MaterialTheme.typography.titleMedium)
                             Text(
-                                if (place.isNotBlank()) "Location: $place" else "Location hidden",
+                                if (place.isNotBlank()) "Town or city: $place" else "Town or city hidden",
                                 color = FlourishTokens.TextSecondary,
                                 style = MaterialTheme.typography.bodySmall
                             )
@@ -679,7 +852,7 @@ private fun AccountSettingsDialog(
                     TextButton(onEditProfile) {
                         Icon(Icons.Filled.PersonAdd, contentDescription = null, modifier = Modifier.size(FlourishTokens.IconSize.Small))
                         Spacer(Modifier.width(FlourishTokens.Spacing.Small))
-                        Text("Edit profile and location")
+                        Text("Edit profile and town or city")
                     }
                 }
                 TextButton(onShowGuidelines) {
@@ -699,25 +872,25 @@ private fun AccountSettingsDialog(
                         when (applicationStatus) {
                             "Not requested" -> {
                                 Text("Want to help moderate?", style = MaterialTheme.typography.labelLarge)
-                                TextButton(onRequestModerator) { Text("Request moderator access") }
+                                ModeratorRequestButton("Request moderator access", supporter, onRequestModerator, onBecomeSupporter)
                             }
                             "Pending" -> {
                                 Text("Moderator request in review.", color = FlourishTokens.TextSecondary, style = MaterialTheme.typography.bodySmall)
-                                TextButton(onRefreshStatus) { Text("Check status") }
+                                TextButton(onRefreshStatus) { ActionLabel("Check status", Icons.Filled.Refresh) }
                             }
                             "Approving" -> {
                                 Text("Moderator access is being prepared.", color = FlourishTokens.TextSecondary, style = MaterialTheme.typography.bodySmall)
-                                TextButton(onRefreshStatus) { Text("Check status") }
+                                TextButton(onRefreshStatus) { ActionLabel("Check status", Icons.Filled.Refresh) }
                             }
                             "Approved" -> {
                                 Text("Moderator access approved. Sign out and sign back in to enable tools.", color = FlourishTokens.Primary, style = MaterialTheme.typography.bodySmall)
                             }
                             "Rejected" -> {
-                                if (canApply) TextButton(onRequestModerator) { Text("Request moderator access again") }
+                                if (canApply) ModeratorRequestButton("Request moderator access again", supporter, onRequestModerator, onBecomeSupporter)
                                 else Text("Moderator request declined. You can apply again after 30 days.", color = FlourishTokens.TextSecondary, style = MaterialTheme.typography.bodySmall)
                             }
                             "Unavailable" -> {
-                                TextButton(onRefreshStatus) { Text("Retry moderator status") }
+                                TextButton(onRefreshStatus) { ActionLabel("Retry moderator status", Icons.Filled.Refresh) }
                             }
                             else -> {
                                 Text("Checking moderator status…", color = FlourishTokens.TextSecondary, style = MaterialTheme.typography.bodySmall)
@@ -732,37 +905,64 @@ private fun AccountSettingsDialog(
                     Text("Sign out")
                 }
                 TextButton(onDeleteAccount) {
+                    Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(FlourishTokens.IconSize.Small), tint = FlourishTokens.Danger)
+                    Spacer(Modifier.width(FlourishTokens.Spacing.Small))
                     Text("Delete online account", color = FlourishTokens.Danger)
                 }
             }
         },
-        confirmButton = { TextButton(onDismiss) { Text("Close") } }
+        confirmButton = { TextButton(onDismiss) { ActionLabel("Close", Icons.Filled.Close) } }
     )
 }
 
 @Composable
-private fun ProfileDialog(member: Member?, close: () -> Unit, save: (String, String, String) -> Unit) {
+private fun ModeratorRequestButton(label: String, supporter: Boolean, request: () -> Unit, becomeSupporter: () -> Unit) {
+    if (supporter) {
+        TextButton(request) { ActionLabel(label, Icons.Filled.Security) }
+        return
+    }
+    Text(
+        "Moderators are Flourish Supporters. Become a Supporter first, then apply.",
+        color = FlourishTokens.TextSecondary,
+        style = MaterialTheme.typography.bodySmall
+    )
+    TextButton(becomeSupporter) { ActionLabel("Become a Supporter", Icons.Filled.Star) }
+}
+
+@Composable
+private fun ProfileDialog(
+    member: Member?,
+    accountPhoto: String?,
+    supporter: Boolean,
+    run: RunAction,
+    close: () -> Unit,
+    save: (String, String, String, String) -> Unit
+) {
     var alias by remember { mutableStateOf(member?.alias.orEmpty()) }
     var city by remember { mutableStateOf(member?.city.orEmpty()) }
     var country by remember { mutableStateOf(member?.country.orEmpty()) }
     var share by remember { mutableStateOf(country.isNotBlank()) }
+    var photo by remember { mutableStateOf(initialPhotoChoice(member, accountPhoto)) }
+    var tried by remember { mutableStateOf(false) }
     AlertDialog(onDismissRequest = close, title = { Text("Community profile") }, text = {
         Column(
             modifier = Modifier.verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)
         ) {
-            Field(alias, { alias = it }, "First name and last initial", 34)
-            Check("Share my location with the author when I pray", share) { share = it }
+            Field(alias, { alias = it }, "First name and last initial", 34, error = if (tried && alias.isBlank()) "Enter your first name and last initial." else null)
+            PhotoChooser(alias, photo, member?.photo.orEmpty(), accountPhoto, supporter, run) { photo = it }
+            Check("Share my town or city with the author when I pray", share) { share = it }
             if (share) {
-                Field(country, { country = it }, "Country", 60)
+                Field(country, { country = it }, "Country", 60, error = if (tried && country.isBlank()) "Enter your country." else null)
                 Field(city, { city = it }, "Town or city (optional)", 60)
             }
         }
     }, confirmButton = {
-        Action("Save", alias.isNotBlank() && (!share || country.isNotBlank())) {
-            save(alias.trim(), if (share) city.trim() else "", if (share) country.trim() else "")
+        Action("Save", icon = Icons.Filled.Done) {
+            if (alias.isBlank() || (share && country.isBlank())) tried = true
+            else save(alias.trim(), if (share) city.trim() else "", if (share) country.trim() else "", photo)
         }
-    }, dismissButton = { TextButton(close) { Text("Cancel") } })
+    }, dismissButton = { TextButton(close) { ActionLabel("Cancel", Icons.Filled.Close) } })
 }
 
 @Composable
@@ -770,6 +970,7 @@ private fun Wall(
     app: FlourishApp,
     owner: String,
     now: Long,
+    supporter: Boolean,
     run: RunAction,
     notify: suspend (String) -> Unit
 ) {
@@ -777,6 +978,7 @@ private fun Wall(
     val community = app.community
     val posts by remember(owner) { store.wall(owner) }.collectAsStateWithLifecycle(emptyList())
     val prayed by remember(owner) { store.prayed(owner) }.collectAsStateWithLifecycle(emptyList())
+    val previews by remember(owner) { store.previews(owner) }.collectAsStateWithLifecycle(emptyList())
     var filter by rememberSaveable { mutableStateOf("All") }
     var create by remember { mutableStateOf(false) }
     var report by remember { mutableStateOf<String?>(null) }
@@ -785,6 +987,9 @@ private fun Wall(
     val ownPosts = remember(posts) { posts.filter { it.mine } }
     val communityPosts = remember(posts) { posts.filterNot { it.mine } }
     val prayedIds = remember(prayed) { prayed.toSet() }
+    val peopleByPost = remember(previews, supporter) {
+        if (supporter) previews.groupBy({ it.post }, { AvatarPerson(it.name, it.photo) }) else emptyMap()
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)) {
         Action("Request prayer", icon = Icons.Filled.Add) { create = true }
@@ -818,8 +1023,12 @@ private fun Wall(
                         post = post,
                         now = now,
                         prayed = post.id in prayedIds,
+                        people = peopleByPost[post.id].orEmpty(),
+                        supporter = supporter,
                         pray = { run { community.pray(post.id) } },
-                        report = { report = post.id }
+                        unpray = { run { community.unpray(post.id) } },
+                        report = { report = post.id },
+                        onSeePrayers = { people = post.id }
                     )
                 }
             }
@@ -834,7 +1043,7 @@ private fun Wall(
                 }
             } else {
                 ownPosts.forEach { post ->
-                    OwnPrayerCard(post = post, now = now, onSeePrayers = { people = post.id })
+                    OwnPrayerCard(post, now, peopleByPost[post.id].orEmpty()) { people = post.id }
                 }
             }
         }
@@ -854,15 +1063,19 @@ private fun Wall(
                             post = post,
                             now = now,
                             prayed = post.id in prayedIds,
+                            people = peopleByPost[post.id].orEmpty(),
+                            supporter = supporter,
                             pray = { run { community.pray(post.id) } },
-                            report = { report = post.id }
+                            unpray = { run { community.unpray(post.id) } },
+                            report = { report = post.id },
+                            onSeePrayers = { people = post.id }
                         )
                     }
                 }
                 if (ownPosts.isNotEmpty()) {
                     WallSectionTitle("Your requests")
                     ownPosts.forEach { post ->
-                        OwnPrayerCard(post = post, now = now, onSeePrayers = { people = post.id })
+                        OwnPrayerCard(post, now, peopleByPost[post.id].orEmpty()) { people = post.id }
                     }
                 }
                 if (communityPosts.isEmpty()) {
@@ -909,51 +1122,128 @@ private fun Wall(
         }
     }
 
-    AnimatedDialog(people) { id ->
-        var receiptError by remember(id) { mutableStateOf(false) }
-        var loading by remember(id) { mutableStateOf(true) }
-        val receipts by remember(owner, id) { store.receipts(owner, id) }.collectAsStateWithLifecycle(emptyList())
-        LaunchedEffect(id) {
-            try { community.receipts(id) }
-            catch (e: CommunityException) {
-                android.util.Log.w("Flourish", "Prayer supporters unavailable: ${e.code}")
-                receiptError = true
-            } finally { loading = false }
-        }
-        AlertDialog(
-            onDismissRequest = { people = null },
-            title = { Text("Who prayed for you") },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)
-                ) {
-                    if (receiptError) Text("Connect to see the latest members and any changes to location sharing.")
-                    else if (loading) Text("Checking…", color = FlourishTokens.TextSecondary)
-                    else if (receipts.isEmpty()) Text("No prayers recorded yet.", color = FlourishTokens.TextSecondary)
-                    else receipts.forEach { receipt ->
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            PrayerAvatar(receipt.name)
-                            Column {
-                                Text(receipt.name, style = MaterialTheme.typography.titleMedium)
-                                if (receipt.place.isNotBlank()) {
-                                    Text(receipt.place, color = FlourishTokens.TextSecondary, style = MaterialTheme.typography.bodySmall)
-                                }
+    AnimatedDialog(people) { id -> PrayerPeopleDialog(app, owner, id) { people = null } }
+}
+
+@Composable
+internal fun PrayerPeopleDialog(app: FlourishApp, owner: String, id: String, close: () -> Unit) {
+    val store = app.database.store()
+    val community = app.community
+    var receiptError by remember(id) { mutableStateOf<String?>(null) }
+    var loading by remember(id) { mutableStateOf(true) }
+    val posts by remember(owner) { store.wall(owner) }.collectAsStateWithLifecycle(emptyList())
+    val mine = posts.find { it.id == id }?.mine == true
+    val receipts by remember(owner, id) { store.receipts(owner, id) }.collectAsStateWithLifecycle(emptyList())
+    LaunchedEffect(id) {
+        try { community.receipts(id) }
+        catch (e: CommunityException) {
+            android.util.Log.w("Flourish", "Prayer supporters unavailable: ${e.code}")
+            receiptError = if (e.code.name == "PERMISSION_DENIED") "Seeing who prayed for other requests is part of Flourish Supporter."
+            else "Connect to see the latest members and any changes to town or city sharing."
+        } finally { loading = false }
+    }
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text(if (mine) "Who prayed for you" else "Who prayed") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)
+            ) {
+                val error = receiptError
+                if (error != null) Text(error)
+                else if (loading && receipts.isEmpty()) Text("Checking…", color = FlourishTokens.TextSecondary)
+                else if (receipts.isEmpty()) Text("No prayers recorded yet.", color = FlourishTokens.TextSecondary)
+                else receipts.forEach { receipt ->
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        PrayerAvatar(receipt.name, receipt.photo)
+                        Column {
+                            Text(receipt.name, style = MaterialTheme.typography.titleMedium)
+                            if (receipt.place.isNotBlank()) {
+                                Text(receipt.place, color = FlourishTokens.TextSecondary, style = MaterialTheme.typography.bodySmall)
                             }
                         }
                     }
                 }
-            },
-            confirmButton = { TextButton({ people = null }) { Text("Close") } }
+            }
+        },
+        confirmButton = { TextButton(close) { ActionLabel("Close", Icons.Filled.Close) } }
+    )
+}
+
+internal val LocalOpenSupporter = staticCompositionLocalOf<(() -> Unit)?> { null }
+
+@Composable
+private fun SupporterNudge() {
+    val open = LocalOpenSupporter.current ?: return
+    Row(
+        modifier = Modifier.clip(RoundedCornerShape(FlourishTokens.Radius.Small)).minimumInteractiveComponentSize()
+            .clickable(role = Role.Button, onClickLabel = "Learn about Flourish Supporter", onClick = open),
+        horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(Icons.Filled.Group, null, Modifier.size(FlourishTokens.IconSize.Small), tint = FlourishTokens.Secondary)
+        Text(
+            "See who prayed and from where",
+            color = LocalFlourishPalette.current.secondaryText,
+            style = MaterialTheme.typography.labelMedium
+        )
+        Icon(
+            Icons.Filled.ChevronRight, null, Modifier.size(FlourishTokens.IconSize.Small),
+            tint = FlourishTokens.TextSecondary
         )
     }
 }
 
 @Composable
-private fun OwnPrayerCard(post: WallPost, now: Long, onSeePrayers: () -> Unit) {
+internal fun PrayerCount(count: Int, people: List<AvatarPerson>, onClick: (() -> Unit)?) {
+    val click = onClick?.let {
+        Modifier.clip(RoundedCornerShape(FlourishTokens.Radius.Small))
+            .clickable(role = Role.Button, onClickLabel = "See who prayed", onClick = it)
+    } ?: Modifier
+    Row(
+        modifier = Modifier.fillMaxWidth().then(click).padding(vertical = FlourishTokens.Spacing.XSmall),
+        horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (people.isNotEmpty()) AvatarStack(people, count, Modifier.weight(1f, fill = false))
+            else Icon(
+                Icons.Filled.FavoriteBorder,
+                contentDescription = null,
+                modifier = Modifier.size(FlourishTokens.IconSize.Small),
+                tint = FlourishTokens.Secondary
+            )
+            CompositionLocalProvider(LocalContentColor provides FlourishTokens.TextSecondary) {
+                ProvideTextStyle(MaterialTheme.typography.bodyMedium) {
+                    if (count == 0) Text("No prayers yet")
+                    else Row {
+                        RollingCount(count)
+                        Text(if (count == 1) " person prayed" else " people prayed")
+                    }
+                }
+            }
+        }
+        if (onClick != null) {
+            Icon(
+                Icons.Filled.ChevronRight,
+                contentDescription = null,
+                modifier = Modifier.size(FlourishTokens.IconSize.Small),
+                tint = FlourishTokens.TextSecondary
+            )
+        }
+    }
+}
+
+@Composable
+private fun OwnPrayerCard(post: WallPost, now: Long, people: List<AvatarPerson>, onSeePrayers: () -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(FlourishTokens.Radius.Medium),
@@ -978,11 +1268,7 @@ private fun OwnPrayerCard(post: WallPost, now: Long, onSeePrayers: () -> Unit) {
             }
             Text(post.text, style = MaterialTheme.typography.bodyLarge)
             if (post.status == "Published") {
-                TextButton(onSeePrayers) {
-                    Icon(Icons.Filled.Group, contentDescription = null, modifier = Modifier.size(FlourishTokens.IconSize.Small))
-                    Spacer(Modifier.width(FlourishTokens.Spacing.Small))
-                    Text("See who prayed")
-                }
+                PrayerCount(post.prayerCount, people, onSeePrayers.takeIf { post.prayerCount > 0 })
             }
         }
     }
@@ -1030,7 +1316,17 @@ private fun PrayerStatus(status: String) {
 }
 
 @Composable
-private fun CommunityPrayerCard(post: WallPost, now: Long, prayed: Boolean, pray: () -> Unit, report: () -> Unit) {
+private fun CommunityPrayerCard(
+    post: WallPost,
+    now: Long,
+    prayed: Boolean,
+    people: List<AvatarPerson>,
+    supporter: Boolean,
+    pray: () -> Unit,
+    unpray: () -> Unit,
+    report: () -> Unit,
+    onSeePrayers: () -> Unit
+) {
     var menuOpen by remember { mutableStateOf(false) }
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -1047,7 +1343,7 @@ private fun CommunityPrayerCard(post: WallPost, now: Long, prayed: Boolean, pray
                 horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                PrayerAvatar(post.author)
+                PrayerAvatar(post.author, post.authorPhoto)
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.XSmall)
@@ -1090,7 +1386,9 @@ private fun CommunityPrayerCard(post: WallPost, now: Long, prayed: Boolean, pray
                 }
             }
             Text(post.text, style = MaterialTheme.typography.bodyLarge)
-            OutlinedButton(onClick = pray, enabled = !prayed) {
+            PrayerCount(post.prayerCount, people, onSeePrayers.takeIf { supporter && post.prayerCount > 0 })
+            if (!supporter && post.prayerCount > 0) SupporterNudge()
+            OutlinedButton(onClick = if (prayed) unpray else pray) {
                 Icon(
                     if (prayed) Icons.Filled.CheckCircle else Icons.Filled.FavoriteBorder,
                     contentDescription = null,
@@ -1098,7 +1396,7 @@ private fun CommunityPrayerCard(post: WallPost, now: Long, prayed: Boolean, pray
                     tint = if (prayed) FlourishTokens.Primary else FlourishTokens.Secondary
                 )
                 Spacer(Modifier.width(FlourishTokens.Spacing.Small))
-                Text(if (prayed) "Prayed" else "I prayed for this")
+                Text(if (prayed) "Prayed, tap to undo" else "I prayed for this")
             }
         }
     }
@@ -1117,46 +1415,6 @@ private fun formatPostTime(created: Long, now: Long): String {
         createdDate == today -> "${diffMinutes / 60L}h ago"
         createdDate == today.minusDays(1) -> "Yesterday"
         else -> createdDate.format(DateTimeFormatter.ofPattern("MMM d", Locale.getDefault()))
-    }
-}
-
-@Composable
-private fun PrayerAvatar(name: String) {
-    val parts = name.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
-    val initials = when (parts.size) {
-        0 -> "?"
-        1 -> parts.first().take(1)
-        else -> "${parts.first().first()}${parts.last().first()}"
-    }.uppercase()
-    val dark = LocalFlourishPalette.current == FlourishPalette.Dark
-    val bucket = Math.floorMod(name.trim().lowercase(Locale.ROOT).hashCode(), 4)
-    val (background, foreground) = if (dark) {
-        when (bucket) {
-            0 -> Color(0xFF2A3664) to Color(0xFFD8DEF0)
-            1 -> Color(0xFF423113) to Color(0xFFF4E7C3)
-            2 -> Color(0xFF3B4A8A) to Color(0xFFF1F3F9)
-            else -> Color(0xFF624719) to Color(0xFFFCF8EE)
-        }
-    } else {
-        when (bucket) {
-            0 -> Color(0xFFD8DEF0) to Color(0xFF222C52)
-            1 -> Color(0xFFF4E7C3) to Color(0xFF423113)
-            2 -> Color(0xFF3B4A8A) to Color.White
-            else -> Color(0xFF845F1F) to Color.White
-        }
-    }
-    Box(
-        modifier = Modifier
-            .size(FlourishTokens.IconSize.Large)
-            .clip(CircleShape)
-            .background(background),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            initials,
-            color = foreground,
-            style = MaterialTheme.typography.labelMedium
-        )
     }
 }
 
@@ -1206,9 +1464,9 @@ private fun Moderation(
                             Text(row.string("author"), style = MaterialTheme.typography.labelLarge)
                             Text(row.string("text"), style = MaterialTheme.typography.bodyMedium)
                             Row(horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)) {
-                                TextButton({ update("publish", row.string("id"), "Request published.") }, enabled = !busy) { Text("Publish") }
+                                TextButton({ update("publish", row.string("id"), "Request published.") }, enabled = !busy)                                 { ActionLabel("Publish", Icons.Filled.CheckCircle) }
                                 TextButton({ update("hide", row.string("id"), "Request rejected.") }, enabled = !busy) {
-                                    Text("Reject", color = FlourishTokens.Danger)
+                                                                    ActionLabel("Reject", Icons.Filled.Close, color = FlourishTokens.Danger)
                                 }
                             }
                         }
@@ -1225,14 +1483,14 @@ private fun Moderation(
                             Text(row.string("reason"), style = MaterialTheme.typography.bodyMedium)
                             if (row.string("status") == "Pending") {
                                 Row(horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)) {
-                                    TextButton({ update("approveModerator", row.string("id"), "Moderator approved.") }, enabled = !busy) { Text("Approve") }
+                                    TextButton({ update("approveModerator", row.string("id"), "Moderator approved.") }, enabled = !busy)                                     { ActionLabel("Approve", Icons.Filled.CheckCircle) }
                                     TextButton({ update("rejectModerator", row.string("id"), "Application declined.") }, enabled = !busy) {
-                                        Text("Decline", color = FlourishTokens.Danger)
+                                                                            ActionLabel("Decline", Icons.Filled.Close, color = FlourishTokens.Danger)
                                     }
                                 }
                             } else {
                                 Text("Approval is in progress. Complete it to finish granting access.", color = FlourishTokens.TextSecondary, style = MaterialTheme.typography.bodySmall)
-                                TextButton({ update("approveModerator", row.string("id"), "Moderator approval completed.") }, enabled = !busy) { Text("Complete approval") }
+                                TextButton({ update("approveModerator", row.string("id"), "Moderator approval completed.") }, enabled = !busy) { ActionLabel("Complete approval", Icons.Filled.CheckCircle) }
                             }
                         }
                     }
@@ -1248,9 +1506,9 @@ private fun Moderation(
                             Text("Reason: ${row.string("reason")}", color = FlourishTokens.TextSecondary, style = MaterialTheme.typography.bodySmall)
                             Row(horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)) {
                                 TextButton({ update("hide", row.string("post"), "Post hidden.") }, enabled = !busy) {
-                                    Text("Hide post", color = FlourishTokens.Danger)
+                                    ActionLabel("Hide post", Icons.Filled.VisibilityOff, color = FlourishTokens.Danger)
                                 }
-                                TextButton({ update("resolve", row.string("id"), "Report resolved.") }, enabled = !busy) { Text("Resolve") }
+                                TextButton({ update("resolve", row.string("id"), "Report resolved.") }, enabled = !busy) { ActionLabel("Resolve", Icons.Filled.CheckCircle) }
                             }
                         }
                     }
@@ -1273,7 +1531,7 @@ private fun Moderation(
                 }
             }
         },
-        confirmButton = { TextButton(close) { Text("Close") } }
+        confirmButton = { TextButton(close) { ActionLabel("Close", Icons.Filled.Close) } }
     )
 }
 
@@ -1287,7 +1545,8 @@ private fun Plus(
     run: RunAction,
     notify: suspend (String) -> Unit
 ) {
-    val activity = LocalContext.current as Activity
+    val context = LocalContext.current
+    val activity = LocalActivity.current
     val community = app.community
     val active = member.plusUntil > now
     val requests by remember(member.uid) { app.database.store().mentorship(member.uid) }.collectAsStateWithLifecycle(emptyList())
@@ -1301,14 +1560,32 @@ private fun Plus(
     var poolStatus by remember { mutableStateOf<SponsoredPoolStatus?>(null) }
     var poolBusy by remember { mutableStateOf(false) }
     val orderedJourneys = remember(tradition) { Content.journeysFor(tradition) }
-    var journeyTitle by rememberSaveable { mutableStateOf(orderedJourneys.first().title) }
+    val planPrefs = remember(member.uid) { app.getSharedPreferences("plans", 0) }
+    var progressVersion by remember { mutableIntStateOf(0) }
+    val doneByJourney = remember(progressVersion, orderedJourneys, member.uid) {
+        orderedJourneys.associate { journey ->
+            journey.title to journey.steps.indices.map { planPrefs.getBoolean("${member.uid}:${journey.title}:$it", false) }
+        }
+    }
+    val start = remember(member.uid) {
+        Content.nextStep(orderedJourneys) { title, day -> doneByJourney[title]?.getOrNull(day) == true }
+    }
+    var journeyTitle by rememberSaveable { mutableStateOf(start.first.title) }
+    var planDay by rememberSaveable { mutableIntStateOf(start.second) }
     val selectedJourney = remember(journeyTitle, orderedJourneys) {
         orderedJourneys.find { it.title == journeyTitle } ?: orderedJourneys.first()
     }
-    var planDay by rememberSaveable { mutableIntStateOf(0) }
-    val planPrefs = remember(member.uid) { app.getSharedPreferences("plans", 0) }
-    val completeKey = "${member.uid}:${selectedJourney.title}:$planDay"
-    var complete by remember(completeKey) { mutableStateOf(planPrefs.getBoolean(completeKey, false)) }
+    val today = remember(now) { Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).toLocalDate() }
+    val practiceDays = remember(progressVersion, member.uid) {
+        val prefix = "${member.uid}:practice:"
+        planPrefs.all.keys.filter { it.startsWith(prefix) }
+            .mapNotNull { runCatching { LocalDate.parse(it.removePrefix(prefix)) }.getOrNull() }.toSet()
+    }
+    val wall by remember(member.uid) { app.database.store().wall(member.uid) }.collectAsStateWithLifecycle(emptyList())
+    val previews by remember(member.uid) { app.database.store().previews(member.uid) }.collectAsStateWithLifecycle(emptyList())
+    val circlePosts = remember(wall) { wall.filter { it.mine && it.status == "Published" } }
+    val circlePeople = remember(previews) { previews.groupBy({ it.post }, { AvatarPerson(it.name, it.photo) }) }
+    var circleDialog by remember { mutableStateOf<String?>(null) }
     val currentYear = remember(now) { Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).year }
     val reviewYears = remember(journalEntries, currentYear) {
         (journalEntries.map { Instant.ofEpochMilli(it.updated).atZone(ZoneId.systemDefault()).year } + currentYear)
@@ -1317,6 +1594,14 @@ private fun Plus(
     }
     var selectedYear by rememberSaveable { mutableIntStateOf(currentYear) }
     val review = remember(journalEntries, selectedYear) { Content.faithfulnessReview(journalEntries, selectedYear) }
+    val target = LocalSupporterSection.current
+    val sections = remember { SupporterSection.entries.associateWith { BringIntoViewRequester() } }
+    LaunchedEffect(target, active) {
+        if (target != null && active) {
+            withFrameNanos { }
+            sections.getValue(target).bringIntoView()
+        }
+    }
 
     suspend fun process(purchases: List<Purchase>) {
         val owned = purchases.filter { Play.PRODUCT in it.products }
@@ -1327,7 +1612,7 @@ private fun Plus(
         if (owned.isEmpty()) notify("No Flourish Supporter subscription found in Google Play.")
     }
     val play = remember(member.uid) {
-        Play(activity) { result, purchases ->
+        Play(context) { result, purchases ->
             when {
                 result.isOk() -> run { process(purchases) }
                 result.responseCode != BillingClient.BillingResponseCode.USER_CANCELED -> run { notify("Google Play could not complete checkout.") }
@@ -1363,13 +1648,8 @@ private fun Plus(
     }
 
     if (!active) {
-        Panel("Flourish Supporter") {
-            Text("Prayer, Scripture, your private journal and the Prayer Wall stay free for everyone. Become a Supporter to go deeper:")
-            Column(verticalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.XSmall)) {
-                Text("• Guided seasonal and tradition-aware journeys (Advent, Lent, novenas, Protestant, Charismatic and household prayers)", style = MaterialTheme.typography.bodyMedium)
-                Text("• On-device Faithfulness Review to look back on your prayers, themes and answered prayers privately", style = MaterialTheme.typography.bodyMedium)
-                Text("• Optional 1:1 mentorship request with a verified spiritual mentor", style = MaterialTheme.typography.bodyMedium)
-            }
+        SupporterPitch(tradition)
+        Panel("Choose your plan") {
             val item = offer
             val offers = remember(item) { item?.baseOffers().orEmpty() }
             when {
@@ -1420,8 +1700,14 @@ private fun Plus(
                         color = FlourishTokens.TextSecondary,
                         style = MaterialTheme.typography.bodySmall
                     )
-                    Action("Become a Supporter", !billingBusy && selectedOfferToken != null) {
-                        run { play.purchase(activity, requireNotNull(item), member.uid, selectedOfferToken) }
+                    Action(
+                        "Become a Supporter",
+                        !billingBusy && selectedOfferToken != null && activity != null,
+                        icon = Icons.Filled.Star
+                    ) {
+                        activity?.let { currentActivity ->
+                            run { play.purchase(currentActivity, requireNotNull(item), member.uid, selectedOfferToken) }
+                        }
                     }
                 }
                 else -> {
@@ -1430,11 +1716,11 @@ private fun Plus(
                         color = FlourishTokens.TextSecondary,
                         style = MaterialTheme.typography.bodySmall
                     )
-                    TextButton({ run { loadOffer() } }, enabled = !billingBusy) { Text("Retry pricing") }
+                    TextButton({ run { loadOffer() } }, enabled = !billingBusy) { ActionLabel("Retry pricing", Icons.Filled.Refresh) }
                 }
             }
             TextButton({ showSponsoredDialog = true }) {
-                Text("Need Supporter but cannot afford it right now? Request a sponsored month.")
+                                    ActionLabel("Need Supporter but cannot afford it right now? Request a sponsored month.", Icons.Filled.Handshake)
             }
         }
         SupportFlourishCard(
@@ -1442,99 +1728,91 @@ private fun Plus(
             run = run,
             notify = notify,
             title = "Prefer a one-time gift?",
-            subtitle = "You do not need a subscription to help keep Flourish free or sponsor a month for someone else."
+            subtitle = "No subscription needed. A one-time gift keeps Flourish running with no annoying ads, or you can sponsor a month for someone else.",
+            primary = false
         )
     } else {
-        val renewalDate = remember(member.plusUntil) {
-            Instant.ofEpochMilli(member.plusUntil).atZone(ZoneId.systemDefault()).toLocalDate()
-                .format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))
-        }
-        Panel("Supporter active") {
-            Text("Thank you for supporting Flourish. Access is active through $renewalDate.", color = FlourishTokens.TextSecondary)
-        }
-        Panel("Guided journeys") {
-            Text(selectedJourney.subtitle, color = FlourishTokens.TextSecondary)
-            Picker(selectedJourney.title, orderedJourneys.map { it.title }, { it }) {
-                journeyTitle = it
-                planDay = 0
-            }
-            val steps = selectedJourney.steps
-            val safeDay = planDay.coerceIn(0, (steps.size - 1).coerceAtLeast(0))
-            Picker("Day ${safeDay + 1} of ${steps.size}", steps.indices.toList(), { "Day ${it + 1}" }) { planDay = it }
-            Check("Mark day complete", complete, success = true) { complete = it; planPrefs.edit().putBoolean(completeKey, it).apply() }
-        }
-        ReflectionCard(app, selectedJourney.steps[planDay.coerceIn(0, selectedJourney.steps.lastIndex)], bibleVersion, run)
-        Panel("Faithfulness Review") {
-            Text("Private to this device. Computed from your local prayer journal.", color = FlourishTokens.TextSecondary, style = MaterialTheme.typography.bodySmall)
-            if (reviewYears.size > 1) {
-                Picker("Year $selectedYear", reviewYears, { it.toString() }) { selectedYear = it }
-            }
-            Text(review.reflectionPrompt)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)
-            ) {
-                Surface(
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(FlourishTokens.Radius.Small),
-                    color = FlourishTokens.SurfacePage
-                ) {
-                    Column(Modifier.padding(FlourishTokens.Spacing.Small)) {
-                        Text("${review.totalEntries}", style = MaterialTheme.typography.titleMedium, color = FlourishTokens.Primary)
-                        Text("Prayers", style = MaterialTheme.typography.bodySmall, color = FlourishTokens.TextSecondary)
+        val safeDay = planDay.coerceIn(0, selectedJourney.steps.lastIndex)
+        SupporterWelcome(
+            member = member,
+            streak = Content.streak(practiceDays, today),
+            daysDone = doneByJourney.values.sumOf { days -> days.count { it } },
+            prayersReceived = circlePosts.sumOf { it.prayerCount }
+        )
+        Box(Modifier.bringIntoViewRequester(sections.getValue(SupporterSection.Journey))) {
+            Column(verticalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Medium)) {
+                JourneyPanel(
+                    journey = selectedJourney,
+                    tradition = tradition,
+                    day = safeDay,
+                    done = doneByJourney.getValue(selectedJourney.title),
+                    onDay = { planDay = it },
+                    onToggle = { checked ->
+                        planPrefs.edit().apply {
+                            putBoolean("${member.uid}:${selectedJourney.title}:$safeDay", checked)
+                            if (checked) putBoolean("${member.uid}:practice:$today", true)
+                        }.apply()
+                        progressVersion++
                     }
-                }
-                Surface(
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(FlourishTokens.Radius.Small),
-                    color = FlourishTokens.SurfacePage
-                ) {
-                    Column(Modifier.padding(FlourishTokens.Spacing.Small)) {
-                        Text("${review.answeredCount}", style = MaterialTheme.typography.titleMedium, color = FlourishTokens.Secondary)
-                        Text("Answered", style = MaterialTheme.typography.bodySmall, color = FlourishTokens.TextSecondary)
-                    }
-                }
-            }
-            review.busiestMonth?.let { month ->
-                Text("Most active month: $month", style = MaterialTheme.typography.bodySmall, color = FlourishTokens.TextSecondary)
-            }
-            if (review.topThemes.isNotEmpty()) {
-                Text(
-                    "Top themes: " + review.topThemes.joinToString(", ") { "${it.first} (${it.second})" },
-                    style = MaterialTheme.typography.bodySmall
                 )
-            }
-            if (review.answeredHighlights.isNotEmpty()) {
-                Text("Answered highlights", style = MaterialTheme.typography.labelLarge)
-                review.answeredHighlights.forEach { entry ->
-                    Text("• ${entry.body}", style = MaterialTheme.typography.bodySmall, maxLines = 2)
-                }
+                ReflectionCard(app, selectedJourney.steps[safeDay], bibleVersion, run)
             }
         }
-        Panel("Spiritual mentorship") {
-            Text("Request a match with a verified mentor. This is not emergency or professional care.")
-            OutlinedButton({ request = true }) { Text("Request a match") }
+        Box(Modifier.bringIntoViewRequester(sections.getValue(SupporterSection.Suggested))) {
+            SuggestedForYou(app, journalEntries, bibleVersion, run)
+        }
+        JourneyList(
+            journeys = orderedJourneys,
+            doneCounts = orderedJourneys.map { journey -> doneByJourney.getValue(journey.title).count { it } },
+            selected = selectedJourney.title
+        ) { journey ->
+            journeyTitle = journey.title
+            planDay = doneByJourney.getValue(journey.title).indexOfFirst { !it }.coerceAtLeast(0)
+        }
+        Box(Modifier.bringIntoViewRequester(sections.getValue(SupporterSection.Circle))) {
+            PrayerCirclePanel(circlePosts, circlePeople) { circleDialog = it }
+        }
+        Box(Modifier.bringIntoViewRequester(sections.getValue(SupporterSection.Review))) {
+            FaithfulnessPanel(review, reviewYears, selectedYear) { selectedYear = it }
+        }
+        Panel("Spiritual mentorship", Modifier.bringIntoViewRequester(sections.getValue(SupporterSection.Mentorship))) {
+            Text("Request a match with a verified mentor for one-to-one encouragement. Matching is done by people, so allow a few days. This is not emergency or professional care.")
+            OutlinedButton({ request = true }) { ActionLabel("Request a match", Icons.Filled.Handshake) }
         }
         SupportFlourishCard(
             app = app,
             run = run,
             notify = notify,
             title = "Share the gift",
-            subtitle = "Sponsor a month of Supporter for someone who cannot afford it, or send a one-time gift."
+            subtitle = "Sponsor a month of Supporter for someone who cannot afford it, or send a one-time gift. Every gift keeps Flourish running with no annoying ads."
         )
     }
     TextButton({
         run { billingBusy = true; try { process(play.owned()) } finally { billingBusy = false } }
-    }, enabled = !billingBusy) { Text("Restore purchase") }
+    }, enabled = !billingBusy) { ActionLabel("Restore purchase", Icons.Filled.Restore) }
     requests.forEach { row -> Panel(row.status) {
         Text(row.text)
-        if (active && row.booking.startsWith("https://")) TextButton({
-            run { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(row.booking))) }
-        }) { Text("Open mentor booking") }
+        if (active && row.booking.startsWith("https://")) {
+            activity?.let { currentActivity ->
+                TextButton({
+                    run { currentActivity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(row.booking))) }
+                }) { ActionLabel("Open mentor booking", Icons.AutoMirrored.Filled.OpenInNew) }
+            }
+        }
     } }
-    TextButton({
-        run { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/account/subscriptions?package=${activity.packageName}&sku=${Play.PRODUCT}"))) }
-    }) { Text("Manage Google Play subscription") }
+    activity?.let { currentActivity ->
+        TextButton({
+            run {
+                currentActivity.startActivity(
+                    Intent(
+                        Intent.ACTION_VIEW,
+                        Uri.parse("https://play.google.com/store/account/subscriptions?package=${currentActivity.packageName}&sku=${Play.PRODUCT}")
+                    )
+                )
+            }
+        }) { ActionLabel("Manage Google Play subscription", Icons.Filled.Settings) }
+    }
+    AnimatedDialog(circleDialog.takeIf { active }) { id -> PrayerPeopleDialog(app, member.uid, id) { circleDialog = null } }
     AnimatedDialog(request.takeIf { it && active }) { MessageDialog("Request mentorship", "What support are you looking for?", 1000, "Queue request", { request = false }) {
         run { community.mentor(it); request = false; notify("Request saved. It will be sent when connected.") }
     } }
@@ -1560,7 +1838,7 @@ private fun Plus(
             },
             confirmButton = {
                 if (status?.canRequest == true) {
-                    Action("Activate sponsored month", !poolBusy) {
+                    Action("Activate sponsored month", !poolBusy, icon = Icons.Filled.Handshake) {
                         run {
                             poolBusy = true
                             try {
@@ -1579,10 +1857,10 @@ private fun Plus(
                             try { poolStatus = community.sponsoredPoolStatus() }
                             finally { poolBusy = false }
                         }
-                    }, enabled = !poolBusy) { Text("Refresh") }
+                    }, enabled = !poolBusy) { ActionLabel("Refresh", Icons.Filled.Refresh) }
                 }
             },
-            dismissButton = { TextButton({ showSponsoredDialog = false }) { Text("Close") } }
+            dismissButton = { TextButton({ showSponsoredDialog = false }) { ActionLabel("Close", Icons.Filled.Close) } }
         )
     }
 }
@@ -1593,9 +1871,10 @@ internal fun SupportFlourishCard(
     run: RunAction,
     notify: suspend (String) -> Unit,
     title: String = "Support Flourish",
-    subtitle: String = "Help keep Flourish free for everyone with a one-time gift, or sponsor a month of Supporter for someone else.",
+    subtitle: String = "Your gift keeps Flourish running with no annoying ads. Give once, or sponsor a month of Supporter for someone else.",
     onDismiss: (() -> Unit)? = null,
-    onDismissForever: (() -> Unit)? = null
+    onDismissForever: (() -> Unit)? = null,
+    primary: Boolean = true
 ) {
     val activity = LocalActivity.current
     val community = app.community
@@ -1658,10 +1937,9 @@ internal fun SupportFlourishCard(
 
     Panel(title) {
         Text(subtitle, color = FlourishTokens.TextSecondary)
-        Action(
-            text = if (supportPrice != null) "Support Flourish ($supportPrice)" else "Support Flourish",
-            enabled = !busy && activity != null && play != null
-        ) {
+        val supportLabel = if (supportPrice != null) "Support Flourish ($supportPrice)" else "Support Flourish"
+        val supportEnabled = !busy && activity != null && play != null
+        val support = {
             run {
                 busy = true
                 try {
@@ -1673,6 +1951,8 @@ internal fun SupportFlourishCard(
                 }
             }
         }
+        if (primary) Action(supportLabel, supportEnabled, icon = Icons.Filled.FavoriteBorder) { support() }
+        else OutlinedButton(support, supportEnabled) { ActionLabel(supportLabel, Icons.Filled.FavoriteBorder) }
         OutlinedButton(
             onClick = {
                 run {
@@ -1692,9 +1972,10 @@ internal fun SupportFlourishCard(
             },
             enabled = !busy && activity != null && play != null
         ) {
-            Text(
+            ActionLabel(
                 if (sponsorPrice != null) "Sponsor a month for someone else ($sponsorPrice)"
-                else "Sponsor a month for someone else"
+                else "Sponsor a month for someone else",
+                Icons.Filled.Handshake
             )
         }
         Text(
@@ -1704,8 +1985,8 @@ internal fun SupportFlourishCard(
         )
         if (onDismiss != null || onDismissForever != null) {
             Row(horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)) {
-                onDismiss?.let { TextButton(it) { Text("Not now") } }
-                onDismissForever?.let { TextButton(it) { Text("Do not show again") } }
+                onDismiss?.let { TextButton(it) { ActionLabel("Not now", Icons.Filled.Close) } }
+                onDismissForever?.let { TextButton(it) { ActionLabel("Do not show again", Icons.Filled.VisibilityOff) } }
             }
         }
     }
@@ -1731,6 +2012,7 @@ private fun MessageDialog(
     send: (String) -> Unit
 ) {
     var text by rememberSaveable { mutableStateOf("") }
+    var tried by remember { mutableStateOf(false) }
     val trimmedLength = text.trim().length
     AlertDialog(
         onDismissRequest = close,
@@ -1745,9 +2027,10 @@ private fun MessageDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
+                    val tooShort = trimmedLength < minimum && (tried || trimmedLength > 0)
                     Text(
-                        if (trimmedLength in 1 until minimum) "At least $minimum characters" else "",
-                        color = FlourishTokens.TextSecondary,
+                        if (tooShort) "At least $minimum characters" else "",
+                        color = if (tried && tooShort) MaterialTheme.colorScheme.error else FlourishTokens.TextSecondary,
                         style = MaterialTheme.typography.bodySmall
                     )
                     Text(
@@ -1758,7 +2041,11 @@ private fun MessageDialog(
                 }
             }
         },
-        confirmButton = { Action(action, trimmedLength >= minimum) { send(text.trim()) } },
-        dismissButton = { TextButton(close) { Text("Cancel") } }
+        confirmButton = {
+            Action(action, icon = Icons.AutoMirrored.Filled.Send) {
+                if (trimmedLength < minimum) tried = true else send(text.trim())
+            }
+        },
+        dismissButton = { TextButton(close) { ActionLabel("Cancel", Icons.Filled.Close) } }
     )
 }

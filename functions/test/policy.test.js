@@ -1,6 +1,26 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const {entitlement, oneTimeEntitlement, sponsoredGrant, profile, stableHash} = require('../policy');
+const {entitlement, oneTimeEntitlement, sponsoredGrant, profile, photoUrl, photoChoice, stableHash} = require('../policy');
+
+test('profile photo choices accept only small JPEG uploads', () => {
+  const jpeg = `data:image/jpeg;base64,${Buffer.from([0xFF, 0xD8, 0xFF, 0xE0, 0, 1]).toString('base64')}`;
+  assert.deepEqual(photoChoice(undefined), {kind: 'none'});
+  assert.deepEqual(photoChoice('account'), {kind: 'account'});
+  assert.deepEqual(photoChoice(jpeg), {kind: 'upload', photo: jpeg});
+  const png = `data:image/png;base64,${Buffer.from([0x89, 0x50, 0x4E, 0x47]).toString('base64')}`;
+  const fake = `data:image/jpeg;base64,${Buffer.from('not a jpeg').toString('base64')}`;
+  const huge = `data:image/jpeg;base64,${'A'.repeat(12_000)}`;
+  for (const value of [png, fake, huge, 7, 'https://example.test/a.png']) {
+    assert.throws(() => photoChoice(value), {code: 'invalid-argument'});
+  }
+});
+
+test('only plain HTTPS profile photo URLs are shared', () => {
+  assert.equal(photoUrl('https://lh3.googleusercontent.com/a/photo=s96'), 'https://lh3.googleusercontent.com/a/photo=s96');
+  for (const value of ['http://example.test/a.png', 'https://user:pw@example.test/a.png', 'javascript:alert(1)', '', null]) {
+    assert.equal(photoUrl(value), '');
+  }
+});
 
 test('locations are empty by default and never include a town without a country', () => {
   assert.deepEqual(profile({alias: 'Sarah M.', city: '', country: ''}), {alias: 'Sarah M.', city: '', country: ''});

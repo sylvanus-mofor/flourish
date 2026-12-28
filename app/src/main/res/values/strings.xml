@@ -1,5 +1,12 @@
 <resources>
     <string name="widget_daily_verse_label">Today\'s verse</string>
     <string name="widget_daily_verse_description">Shows today\'s Scripture verse on your home screen.</string>
+    <string name="widget_daily_verse_compact_label">Today\'s verse: Compact</string>
+    <string name="widget_daily_verse_compact_description">A 2x2 verse for your home screen.</string>
+    <string name="widget_daily_verse_strip_label">Today\'s verse: Strip</string>
+    <string name="widget_daily_verse_strip_description">A slim 4x1 verse for your home screen.</string>
+    <string name="widget_daily_verse_large_label">Today\'s verse: Large</string>
+    <string name="widget_daily_verse_large_description">A roomy 4x4 verse for your home screen.</string>
+    <string name="widget_verse_placeholder">Open Flourish to read today\'s verse.</string>
     <string name="widget_pin_preview_hint">On Pixel: tap preview, then + Add</string>
 </resources>

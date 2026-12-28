@@ -1,7 +1,7 @@
 // All collections are server-owned. Callable functions validate the input and project
 // only the permitted fields. The Android client never reads raw Firestore documents.
-// members/{uid}: alias, optional city and country
-// posts/{uuid}: immutable owner, author, text and timestamp plus moderation status
+// members/{uid}: alias, optional city and country, optional shared HTTPS profile photo
+// posts/{uuid}: immutable owner, author, text and timestamp plus moderation status and prayerCount
 // posts/{uuid}/prayers/{uid}: one prayer per member
 // reports/{post_uid}: owner, post, reason, timestamp and resolution state
 // mentorship/{uuid}: owner, text, status, timestamp and optional mentor ID

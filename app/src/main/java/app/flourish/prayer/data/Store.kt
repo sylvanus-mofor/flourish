@@ -2,6 +2,8 @@ package app.flourish.prayer.data
 
 import android.content.Context
 import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity
@@ -31,11 +33,23 @@ data class WallPost(
     val text: String,
     val created: Long,
     val status: String,
-    val mine: Boolean
+    val mine: Boolean,
+    @ColumnInfo(defaultValue = "0") val prayerCount: Int = 0,
+    @ColumnInfo(defaultValue = "''") val authorPhoto: String = ""
 )
 
 @Entity(primaryKeys = ["owner", "post", "id"])
-data class PrayerReceipt(val owner: String, val post: String, val id: String, val name: String, val place: String)
+data class PrayerReceipt(
+    val owner: String,
+    val post: String,
+    val id: String,
+    val name: String,
+    val place: String,
+    @ColumnInfo(defaultValue = "''") val photo: String = ""
+)
+
+@Entity(primaryKeys = ["owner", "post", "id"])
+data class PrayerPreview(val owner: String, val post: String, val id: String, val name: String, val photo: String)
 
 @Entity(primaryKeys = ["owner", "post"])
 data class Prayed(val owner: String, val post: String)
@@ -61,7 +75,8 @@ data class Member(
     val city: String = "",
     val country: String = "",
     val plusUntil: Long = 0,
-    val moderator: Boolean = false
+    val moderator: Boolean = false,
+    @ColumnInfo(defaultValue = "''") val photo: String = ""
 )
 
 @Dao
@@ -77,6 +92,7 @@ interface Store {
     @Query("SELECT * FROM Member WHERE uid=:uid") suspend fun currentMember(uid: String): Member?
     @Upsert suspend fun save(member: Member)
     @Query("SELECT * FROM WallPost WHERE owner=:uid ORDER BY created DESC") fun wall(uid: String): Flow<List<WallPost>>
+    @Query("SELECT id FROM WallPost WHERE owner=:uid AND status='Published' ORDER BY created DESC LIMIT 40") suspend fun publishedIds(uid: String): List<String>
     @Query("DELETE FROM WallPost WHERE owner=:uid AND status NOT IN ('Queued','Not sent')") suspend fun clearWall(uid: String)
     @Upsert suspend fun save(posts: List<WallPost>)
     @Upsert suspend fun save(post: WallPost)
@@ -86,6 +102,13 @@ interface Store {
     @Query("DELETE FROM PrayerReceipt WHERE owner=:uid AND post=:post") suspend fun clearReceipts(uid: String, post: String)
     @Upsert suspend fun saveReceipts(receipts: List<PrayerReceipt>)
     @Query("SELECT post FROM Prayed WHERE owner=:uid") fun prayed(uid: String): Flow<List<String>>
+    @Query("UPDATE WallPost SET prayerCount=prayerCount+:by WHERE owner=:uid AND id=:id AND prayerCount+:by>=0") suspend fun adjustPrayers(uid: String, id: String, by: Int)
+    @Query("SELECT * FROM PrayerPreview WHERE owner=:uid ORDER BY name") fun previews(uid: String): Flow<List<PrayerPreview>>
+    @Query("DELETE FROM PrayerPreview WHERE owner=:uid") suspend fun clearPreviews(uid: String)
+    @Query("UPDATE PrayerPreview SET name=:name, photo=:photo WHERE owner=:uid AND post=:post AND id=:id")
+    suspend fun updatePreview(uid: String, post: String, id: String, name: String, photo: String)
+    @Query("UPDATE WallPost SET authorPhoto=:photo WHERE owner=:uid AND mine=1") suspend fun setOwnAuthorPhoto(uid: String, photo: String)
+    @Upsert suspend fun savePreviews(previews: List<PrayerPreview>)
     @Upsert suspend fun save(prayed: Prayed)
     @Query("DELETE FROM Prayed WHERE owner=:uid AND post=:post") suspend fun unpray(uid: String, post: String)
     @Query("SELECT * FROM MentorRequest WHERE owner=:uid ORDER BY created DESC") fun mentorship(uid: String): Flow<List<MentorRequest>>
@@ -110,15 +133,27 @@ interface Store {
 }
 
 @Database(
-    entities = [Journal::class, VerseMark::class, WallPost::class, PrayerReceipt::class, Prayed::class,
-        MentorRequest::class, Outbox::class, Member::class],
-    version = 1,
+    entities = [Journal::class, VerseMark::class, WallPost::class, PrayerReceipt::class, PrayerPreview::class,
+        Prayed::class, MentorRequest::class, Outbox::class, Member::class],
+    version = 2,
     exportSchema = false
 )
 abstract class FlourishDatabase : RoomDatabase() {
     abstract fun store(): Store
 
     companion object {
-        fun open(context: Context) = Room.databaseBuilder(context, FlourishDatabase::class.java, "flourish.db").build()
+        private val photosAndCounts = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE WallPost ADD COLUMN prayerCount INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE WallPost ADD COLUMN authorPhoto TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE PrayerReceipt ADD COLUMN photo TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE Member ADD COLUMN photo TEXT NOT NULL DEFAULT ''")
+                db.execSQL("CREATE TABLE IF NOT EXISTS PrayerPreview (owner TEXT NOT NULL, post TEXT NOT NULL, " +
+                    "id TEXT NOT NULL, name TEXT NOT NULL, photo TEXT NOT NULL, PRIMARY KEY(owner, post, id))")
+            }
+        }
+
+        fun open(context: Context) = Room.databaseBuilder(context, FlourishDatabase::class.java, "flourish.db")
+            .addMigrations(photosAndCounts).build()
     }
 }

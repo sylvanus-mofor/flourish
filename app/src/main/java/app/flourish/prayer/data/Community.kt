@@ -25,10 +25,12 @@ import java.util.concurrent.TimeUnit
 
 class Community(private val context: Context, private val db: FlourishDatabase) {
     private val synchronization = Mutex()
+    @Volatile private var refreshedAt = 0L
     private val store get() = db.store()
     val enabled get() = FirebaseApp.getApps(context).isNotEmpty()
     val auth get() = if (enabled) FirebaseAuth.getInstance() else null
     val uid get() = auth?.currentUser?.takeIf { it.isEmailVerified }?.uid
+    val accountPhoto get() = auth?.currentUser?.photoUrl?.toString()?.takeIf { it.startsWith("https://") }
 
     suspend fun call(name: String, data: Map<String, Any?> = emptyMap()): Map<*, *> {
         check(enabled) { "Community is not configured for this build." }
@@ -37,7 +39,14 @@ class Community(private val context: Context, private val db: FlourishDatabase) 
             FirebaseFunctions.getInstance().getHttpsCallable(name).call(data).await().data as? Map<*, *>
                 ?: error("Unexpected server response.")
         } catch (e: FirebaseFunctionsException) {
-            throw CommunityException(e.code, e.message ?: "Community request failed.", e)
+            val weak = e.code == FirebaseFunctionsException.Code.UNAVAILABLE ||
+                e.code == FirebaseFunctionsException.Code.DEADLINE_EXCEEDED
+            throw CommunityException(
+                e.code,
+                if (weak) "No connection right now. Your saved work stays on this device and syncs when you are back online."
+                else e.message ?: "Community request failed.",
+                e
+            )
         }
     }
 
@@ -101,12 +110,23 @@ class Community(private val context: Context, private val db: FlourishDatabase) 
         return "Signed in."
     }
 
-    suspend fun profile(alias: String, city: String, country: String) {
+    suspend fun profile(alias: String, city: String, country: String, photo: String = PHOTO_NONE) {
         val owner = activeUser()
-        val result = call("profile", mapOf("alias" to alias, "city" to city, "country" to country))
+        val result = call("profile", mapOf("alias" to alias, "city" to city, "country" to country, "photo" to photo))
         check(owner == uid) { "Account changed while saving." }
-        store.save(result.member(owner))
+        val saved = result.member(owner)
+        db.withTransaction {
+            store.save(saved)
+            // Show the new photo and name everywhere on this device now instead of waiting for the next sync.
+            store.setOwnAuthorPhoto(owner, saved.photo)
+            store.publishedIds(owner).forEach { post ->
+                store.updatePreview(owner, post, sha256("$post:$owner"), saved.alias, saved.photo)
+            }
+        }
         schedule(owner)
+        check(photo == PHOTO_NONE || photo == PHOTO_KEEP || saved.photo.isNotBlank()) {
+            "Your photo could not be saved. Please try again."
+        }
     }
 
     suspend fun moderatorApplicationStatus(): ModeratorApplicationStatus {
@@ -142,7 +162,20 @@ class Community(private val context: Context, private val db: FlourishDatabase) 
         val queued = db.withTransaction {
             if (store.hasPrayed(owner, post)) return@withTransaction false
             store.save(Prayed(owner, post))
+            store.adjustPrayers(owner, post, 1)
             store.enqueue(action(owner, "pray", post))
+            true
+        }
+        if (queued) schedule(owner)
+    }
+
+    suspend fun unpray(post: String) {
+        val owner = activeUser()
+        val queued = db.withTransaction {
+            if (!store.hasPrayed(owner, post)) return@withTransaction false
+            store.unpray(owner, post)
+            store.adjustPrayers(owner, post, -1)
+            store.enqueue(action(owner, "unpray", post))
             true
         }
         if (queued) schedule(owner)
@@ -168,7 +201,7 @@ class Community(private val context: Context, private val db: FlourishDatabase) 
     suspend fun receipts(post: String) {
         val owner = activeUser()
         val rows = call("prayerReceipts", mapOf("post" to post)).rows("receipts").map {
-            PrayerReceipt(owner, post, it.string("id"), it.string("name"), it.string("place"))
+            PrayerReceipt(owner, post, it.string("id"), it.string("name"), it.string("place"), it.optString("photo"))
         }
         check(uid == owner) { "Account changed during refresh." }
         db.withTransaction {
@@ -224,6 +257,7 @@ class Community(private val context: Context, private val db: FlourishDatabase) 
             store.deleteWall(owner)
             store.deleteMentorship(owner)
             store.deleteReceipts(owner)
+            store.clearPreviews(owner)
             store.deleteOutbox(owner)
             store.deletePrayed(owner)
         }
@@ -240,13 +274,43 @@ class Community(private val context: Context, private val db: FlourishDatabase) 
             store.clearWall(owner)
             store.save(response.rows("posts").map {
                 WallPost(owner, it.string("id"), it.string("author"), it.string("text"),
-                    it.number("created"), it.string("status"), it["mine"] == true)
+                    it.number("created"), it.string("status"), it["mine"] == true,
+                    it.number("prayerCount").toInt(), it.optString("authorPhoto"))
             })
             store.clearMentorship(owner)
             store.saveMentorship(response.rows("mentorship").map {
                 MentorRequest(owner, it.string("id"), it.string("text"), it.string("status"), it.number("created"), it.string("booking"))
             })
-            response.rows("prayed").forEach { store.save(Prayed(owner, it.string("id"))) }
+            // The server list does not yet include prayers and undos still waiting in the outbox, so replay them in order.
+            val prayed = response.rows("prayed").map { it.string("id") }.toMutableSet()
+            store.waiting(owner).forEach { action ->
+                if (action.kind == "pray" && prayed.add(action.target)) store.adjustPrayers(owner, action.target, 1)
+                if (action.kind == "unpray" && prayed.remove(action.target)) store.adjustPrayers(owner, action.target, -1)
+            }
+            store.deletePrayed(owner)
+            prayed.forEach { store.save(Prayed(owner, it)) }
+        }
+        if ((store.currentMember(owner)?.plusUntil ?: 0) > System.currentTimeMillis()) refreshPreviews(owner)
+        refreshedAt = System.currentTimeMillis()
+    }
+
+    private suspend fun refreshPreviews(owner: String) {
+        val posts = store.publishedIds(owner)
+        val rows = try {
+            call("prayerPeople", mapOf("posts" to posts)).rows("posts")
+        } catch (e: CommunityException) {
+            android.util.Log.w("FlourishSync", "Prayer previews unavailable: ${e.code}")
+            return
+        }
+        if (uid != owner) return
+        db.withTransaction {
+            store.clearPreviews(owner)
+            store.savePreviews(rows.flatMap { row ->
+                val post = row.string("id")
+                (row["people"] as? List<*>).orEmpty().mapNotNull { it as? Map<*, *> }.map {
+                    PrayerPreview(owner, post, it.string("id"), it.string("name"), it.optString("photo"))
+                }
+            })
         }
     }
 
@@ -264,7 +328,14 @@ class Community(private val context: Context, private val db: FlourishDatabase) 
                     when (action.kind) {
                         "post" -> store.postStatus(owner, action.id, "Not sent")
                         "mentor" -> store.mentorStatus(owner, action.id, "Not sent")
-                        "pray" -> store.unpray(owner, action.target)
+                        "pray" -> if (store.hasPrayed(owner, action.target)) {
+                            store.unpray(owner, action.target)
+                            store.adjustPrayers(owner, action.target, -1)
+                        }
+                        "unpray" -> if (!store.hasPrayed(owner, action.target)) {
+                            store.save(Prayed(owner, action.target))
+                            store.adjustPrayers(owner, action.target, 1)
+                        }
                     }
                     store.error(action.id, e.message ?: "The server rejected this action.")
                 }
@@ -287,19 +358,28 @@ class Community(private val context: Context, private val db: FlourishDatabase) 
         work.enqueueUniqueWork("sync:$owner", ExistingWorkPolicy.APPEND_OR_REPLACE,
             OneTimeWorkRequestBuilder<CommunityWorker>().setInputData(input).setConstraints(network)
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build())
-        if (periodic) work.enqueueUniquePeriodicWork("refresh:$owner", ExistingPeriodicWorkPolicy.KEEP,
-            PeriodicWorkRequestBuilder<CommunityWorker>(15, TimeUnit.MINUTES).setInputData(input)
+        if (periodic) work.enqueueUniquePeriodicWork("refresh:$owner", ExistingPeriodicWorkPolicy.UPDATE,
+            PeriodicWorkRequestBuilder<CommunityWorker>(12, TimeUnit.HOURS).setInputData(input)
                 .setConstraints(network).build())
+    }
+
+    fun scheduleIfStale(owner: String) {
+        if (System.currentTimeMillis() - refreshedAt > STALE_AFTER_MS) schedule(owner)
     }
 
     private fun action(owner: String, kind: String, target: String = "", text: String = "") =
         Outbox(UUID.randomUUID().toString(), owner, kind, target, text, System.currentTimeMillis())
 
     private fun Map<*, *>.member(owner: String) =
-        Member(owner, string("alias"), string("city"), string("country"), number("plusUntil"), get("moderator") == true)
+        Member(owner, string("alias"), string("city"), string("country"), number("plusUntil"), get("moderator") == true,
+            optString("photo"))
 
     companion object {
         private val network = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+        const val PHOTO_NONE = "none"
+        const val PHOTO_ACCOUNT = "account"
+        const val PHOTO_KEEP = "keep"
+        private const val STALE_AFTER_MS = 5 * 60_000L
         private val permanentErrors = setOf(FirebaseFunctionsException.Code.INVALID_ARGUMENT,
             FirebaseFunctionsException.Code.PERMISSION_DENIED, FirebaseFunctionsException.Code.FAILED_PRECONDITION,
             FirebaseFunctionsException.Code.NOT_FOUND)
@@ -313,10 +393,14 @@ data class ModeratorApplicationStatus(val status: String, val canApply: Boolean)
 data class GiftResult(val poolAvailable: Int, val alreadyRecorded: Boolean)
 data class SponsoredPoolStatus(val available: Int, val canRequest: Boolean, val cooldownEndsAt: Long)
 
+private fun sha256(text: String) =
+    java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
+
 internal fun Map<*, *>.rows(key: String): List<Map<*, *>> =
     (get(key) as? List<*>)?.map { it as? Map<*, *> ?: error("Invalid $key record.") }
         ?: error("Missing $key records.")
 internal fun Map<*, *>.string(key: String): String = get(key) as? String ?: error("Missing $key.")
+internal fun Map<*, *>.optString(key: String): String = get(key) as? String ?: ""
 internal fun Map<*, *>.number(key: String): Long = (get(key) as? Number)?.toLong() ?: error("Missing $key.")
 
 private fun JSONObject.toMap(): Map<String, Any?> = keys().asSequence().associateWith { unwrapJson(get(it)) }

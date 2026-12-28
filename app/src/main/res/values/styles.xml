@@ -4,4 +4,14 @@
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:colorAccent">#3B4A8A</item>
     </style>
+
+    <style name="FlourishWidgetVerse">
+        <item name="android:autoSizeTextType">uniform</item>
+        <item name="android:autoSizePresetSizes">@array/widget_text_sizes</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:lineSpacingExtra">2dp</item>
+        <item name="android:textColor">#171B22</item>
+        <item name="android:visibility">gone</item>
+    </style>
 </resources>

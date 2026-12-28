@@ -21,9 +21,7 @@ class DailyVerseWidgetPinReceiver : BroadcastReceiver() {
             Log.w("Flourish", "Launcher did not return a valid pinned verse widget")
             return
         }
-        val settings = DailyVerseWidgetSettings.fromNames(
-            intent.getStringExtra(EXTRA_FONT), intent.getStringExtra(EXTRA_BACKGROUND)
-        )
+        val settings = DailyVerseWidgetSettings.fromNames { intent.getStringExtra(EXTRA_PREFIX + it) }
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
@@ -39,14 +37,12 @@ class DailyVerseWidgetPinReceiver : BroadcastReceiver() {
     }
 
     companion object {
-        private const val EXTRA_FONT = "app.flourish.prayer.WIDGET_FONT"
-        private const val EXTRA_BACKGROUND = "app.flourish.prayer.WIDGET_BACKGROUND"
+        private const val EXTRA_PREFIX = "app.flourish.prayer.WIDGET_"
 
         internal fun callback(context: Context, settings: DailyVerseWidgetSettings): PendingIntent {
             val intent = Intent(context, DailyVerseWidgetPinReceiver::class.java)
                 .setData(Uri.fromParts("flourish-widget", UUID.randomUUID().toString(), null))
-                .putExtra(EXTRA_FONT, settings.font.name)
-                .putExtra(EXTRA_BACKGROUND, settings.background.name)
+            settings.names().forEach { (key, value) -> intent.putExtra(EXTRA_PREFIX + key, value) }
             // The launcher supplies the assigned widget ID when invoking this one-shot callback.
             val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
             return PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_ONE_SHOT or flags)

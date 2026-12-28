@@ -28,5 +28,38 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/daily_verse_widget_info" />
         </receiver>
+        <receiver
+            android:name=".DailyVerseCompactWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_daily_verse_compact_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/daily_verse_compact_widget_info" />
+        </receiver>
+        <receiver
+            android:name=".DailyVerseStripWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_daily_verse_strip_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/daily_verse_strip_widget_info" />
+        </receiver>
+        <receiver
+            android:name=".DailyVerseLargeWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_daily_verse_large_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/daily_verse_large_widget_info" />
+        </receiver>
     </application>
 </manifest>

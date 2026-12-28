@@ -28,7 +28,8 @@ data class FaithfulnessReview(
     val topThemes: List<Pair<String, Int>>,
     val busiestMonth: String?,
     val answeredHighlights: List<Journal>,
-    val reflectionPrompt: String
+    val reflectionPrompt: String,
+    val monthlyCounts: List<Int> = List(12) { 0 }
 )
 
 object ThanksgivingPolicy {
@@ -332,8 +333,8 @@ object Content {
             ?.getDisplayName(TextStyle.FULL, Locale.getDefault())
         val prompt = when {
             inYear.isEmpty() -> "Your private journal is ready whenever you want to look back on what you prayed."
-            answered.isEmpty() -> "You brought ${inYear.size} honest prayers before God in $year. Keep watching for quiet faithfulness."
-            else -> "In $year you recorded ${inYear.size} prayers and marked ${answered.size} answered. Pause to thank God for how he met you."
+            answered.isEmpty() -> "You brought ${inYear.size} honest ${if (inYear.size == 1) "prayer" else "prayers"} before God in $year. Keep watching for quiet faithfulness."
+            else -> "In $year you recorded ${inYear.size} ${if (inYear.size == 1) "prayer" else "prayers"} and marked ${answered.size} answered. Pause to thank God for how he met you."
         }
         return FaithfulnessReview(
             year = year,
@@ -343,7 +344,38 @@ object Content {
             topThemes = themes,
             busiestMonth = busiestMonth,
             answeredHighlights = answered.take(5),
-            reflectionPrompt = prompt
+            reflectionPrompt = prompt,
+            monthlyCounts = List(12) { month ->
+                inYear.count { Instant.ofEpochMilli(it.updated).atZone(zoneId).monthValue == month + 1 }
+            }
         )
+    }
+
+    /** The journey and day a Supporter should open next: finish what is started, otherwise begin the next fresh journey. */
+    fun nextStep(journeys: List<GuidedJourney>, done: (String, Int) -> Boolean): Pair<GuidedJourney, Int> {
+        fun doneCount(journey: GuidedJourney) = journey.steps.indices.count { done(journey.title, it) }
+        val started = journeys.firstOrNull { doneCount(it) in 1 until it.steps.size }
+        val journey = started ?: journeys.firstOrNull { doneCount(it) == 0 } ?: journeys.first()
+        val day = journey.steps.indices.firstOrNull { !done(journey.title, it) } ?: 0
+        return journey to day
+    }
+
+    /** Consecutive practice days ending today, or yesterday when today is not practiced yet. */
+    fun streak(practiced: Set<LocalDate>, today: LocalDate): Int {
+        var day = if (today in practiced) today else today.minusDays(1)
+        var count = 0
+        while (day in practiced) {
+            count++
+            day = day.minusDays(1)
+        }
+        return count
+    }
+
+    /** Reflections matched on-device to the user's journal tags and unanswered prayers. */
+    fun suggestionsFor(entries: List<Journal>): List<Reflection> {
+        val recent = entries.sortedByDescending { it.updated }
+        val text = recent.filterNot { it.answered }.take(10).joinToString(" ") { "${it.tags} ${it.body}" } +
+            " " + recent.take(20).joinToString(" ") { it.tags }
+        return recommend(null, text)
     }
 }

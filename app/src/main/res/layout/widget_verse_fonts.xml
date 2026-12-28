@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Bundled fonts are drawn into the image, because launchers cannot load fonts from this app's layout. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <TextView
+        android:id="@+id/widget_verse_sans_serif"
+        style="@style/FlourishWidgetVerse"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:fontFamily="sans-serif"
+        android:text="@string/widget_verse_placeholder"
+        android:visibility="visible" />
+
+    <TextView
+        android:id="@+id/widget_verse_serif"
+        style="@style/FlourishWidgetVerse"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:fontFamily="serif" />
+
+    <TextView
+        android:id="@+id/widget_verse_monospace"
+        style="@style/FlourishWidgetVerse"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:fontFamily="monospace" />
+
+    <ImageView
+        android:id="@+id/widget_verse_image"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:scaleType="fitCenter"
+        android:visibility="gone" />
+</FrameLayout>

@@ -11,6 +11,34 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ContentTest {
+    @Test fun `next step finishes a started journey before beginning a new one`() {
+        val journeys = Content.guidedJourneys
+        val started = journeys[2]
+        val done = setOf(started.title to 0, started.title to 1)
+        val (journey, day) = Content.nextStep(journeys) { title, index -> title to index in done }
+        assertEquals(started.title, journey.title)
+        assertEquals(2, day)
+        assertEquals(journeys.first().title to 0, Content.nextStep(journeys) { _, _ -> false }.let { it.first.title to it.second })
+    }
+
+    @Test fun `streak counts consecutive practice days and survives an unpracticed today`() {
+        val today = LocalDate.of(2026, 3, 10)
+        assertEquals(0, Content.streak(emptySet(), today))
+        assertEquals(3, Content.streak(setOf(today, today.minusDays(1), today.minusDays(2), today.minusDays(4)), today))
+        assertEquals(2, Content.streak(setOf(today.minusDays(1), today.minusDays(2)), today))
+        assertEquals(0, Content.streak(setOf(today.minusDays(2)), today))
+    }
+
+    @Test fun `suggestions follow tags and unanswered prayer text only`() {
+        val entries = listOf(
+            Journal("1", "Feeling anxious about tomorrow", "worry", false, 3),
+            Journal("2", "My loss is lifting", "grief", true, 2),
+            Journal("3", "Thankful for the job offer", "", true, 1)
+        )
+        assertEquals(listOf("Anxiety", "Grief"), Content.suggestionsFor(entries).map { it.title }.sorted())
+        assertTrue(Content.suggestionsFor(emptyList()).isEmpty())
+    }
+
     @Test fun `automatic prayer moments change at local time boundaries and have content`() {
         val moments = mapOf(
             "00:00" to "Bedtime", "04:59" to "Bedtime", "05:00" to "Morning",
@@ -84,6 +112,7 @@ class ContentTest {
         assertEquals(2, review.topThemes.first().second)
         assertEquals("March", review.busiestMonth)
         assertEquals(2, review.answeredHighlights.size)
+        assertEquals(listOf(0, 0, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0), review.monthlyCounts)
     }
 
     @Test fun `thanksgiving prompt skips first answered prayer and respects 90 day cooldown`() {
