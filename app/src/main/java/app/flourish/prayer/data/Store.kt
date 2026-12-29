@@ -35,7 +35,10 @@ data class WallPost(
     val status: String,
     val mine: Boolean,
     @ColumnInfo(defaultValue = "0") val prayerCount: Int = 0,
-    @ColumnInfo(defaultValue = "''") val authorPhoto: String = ""
+    @ColumnInfo(defaultValue = "''") val authorPhoto: String = "",
+    @ColumnInfo(defaultValue = "'prayer'") val kind: String = "prayer",
+    @ColumnInfo(defaultValue = "0") val likeCount: Int = 0,
+    @ColumnInfo(defaultValue = "0") val commentCount: Int = 0
 )
 
 @Entity(primaryKeys = ["owner", "post", "id"])
@@ -54,8 +57,28 @@ data class PrayerPreview(val owner: String, val post: String, val id: String, va
 @Entity(primaryKeys = ["owner", "post"])
 data class Prayed(val owner: String, val post: String)
 
+@Entity(primaryKeys = ["owner", "post"])
+data class Liked(val owner: String, val post: String)
+
+@Entity(primaryKeys = ["owner", "post", "id"])
+data class CommentCache(
+    val owner: String,
+    val post: String,
+    val id: String,
+    val name: String,
+    val photo: String,
+    val text: String,
+    val created: Long,
+    val reply: String,
+    val repliedAt: Long,
+    val mine: Boolean
+)
+
 @Entity(primaryKeys = ["owner", "id"])
 data class MentorRequest(val owner: String, val id: String, val text: String, val status: String, val created: Long, val booking: String = "")
+
+@Entity(primaryKeys = ["owner", "id"])
+data class Notice(val owner: String, val id: String, val message: String, val created: Long, val dismissed: Boolean = false)
 
 @Entity
 data class Outbox(
@@ -76,7 +99,8 @@ data class Member(
     val country: String = "",
     val plusUntil: Long = 0,
     val moderator: Boolean = false,
-    @ColumnInfo(defaultValue = "''") val photo: String = ""
+    @ColumnInfo(defaultValue = "''") val photo: String = "",
+    @ColumnInfo(defaultValue = "0") val appOwner: Boolean = false
 )
 
 @Dao
@@ -92,7 +116,7 @@ interface Store {
     @Query("SELECT * FROM Member WHERE uid=:uid") suspend fun currentMember(uid: String): Member?
     @Upsert suspend fun save(member: Member)
     @Query("SELECT * FROM WallPost WHERE owner=:uid ORDER BY created DESC") fun wall(uid: String): Flow<List<WallPost>>
-    @Query("SELECT id FROM WallPost WHERE owner=:uid AND status='Published' ORDER BY created DESC LIMIT 40") suspend fun publishedIds(uid: String): List<String>
+    @Query("SELECT id FROM WallPost WHERE owner=:uid AND status='Published' AND kind='prayer' ORDER BY created DESC LIMIT 40") suspend fun publishedIds(uid: String): List<String>
     @Query("DELETE FROM WallPost WHERE owner=:uid AND status NOT IN ('Queued','Not sent')") suspend fun clearWall(uid: String)
     @Upsert suspend fun save(posts: List<WallPost>)
     @Upsert suspend fun save(post: WallPost)
@@ -111,6 +135,23 @@ interface Store {
     @Upsert suspend fun savePreviews(previews: List<PrayerPreview>)
     @Upsert suspend fun save(prayed: Prayed)
     @Query("DELETE FROM Prayed WHERE owner=:uid AND post=:post") suspend fun unpray(uid: String, post: String)
+    @Query("SELECT post FROM Liked WHERE owner=:uid") fun liked(uid: String): Flow<List<String>>
+    @Query("SELECT EXISTS(SELECT 1 FROM Liked WHERE owner=:uid AND post=:post)") suspend fun hasLiked(uid: String, post: String): Boolean
+    @Query("UPDATE WallPost SET likeCount=likeCount+:by WHERE owner=:uid AND id=:id AND likeCount+:by>=0") suspend fun adjustLikes(uid: String, id: String, by: Int)
+    @Query("UPDATE WallPost SET commentCount=commentCount+:by WHERE owner=:uid AND id=:id AND commentCount+:by>=0") suspend fun adjustComments(uid: String, id: String, by: Int)
+    @Upsert suspend fun save(liked: Liked)
+    @Query("DELETE FROM Liked WHERE owner=:uid AND post=:post") suspend fun unlike(uid: String, post: String)
+    @Query("DELETE FROM Liked WHERE owner=:uid") suspend fun deleteLiked(uid: String)
+    @Query("SELECT * FROM CommentCache WHERE owner=:uid AND post=:post ORDER BY created DESC") fun comments(uid: String, post: String): Flow<List<CommentCache>>
+    @Query("DELETE FROM CommentCache WHERE owner=:uid AND post=:post") suspend fun clearComments(uid: String, post: String)
+    @Upsert suspend fun saveComments(comments: List<CommentCache>)
+    @Upsert suspend fun saveComment(comment: CommentCache)
+    @Query("UPDATE CommentCache SET reply=:reply, repliedAt=:at WHERE owner=:uid AND post=:post AND id=:id")
+    suspend fun setReply(uid: String, post: String, id: String, reply: String, at: Long)
+    @Query("DELETE FROM CommentCache WHERE owner=:uid AND post NOT IN (SELECT id FROM WallPost WHERE owner=:uid)") suspend fun clearOrphanComments(uid: String)
+    @Query("DELETE FROM CommentCache WHERE owner=:uid") suspend fun deleteComments(uid: String)
+    @Query("SELECT EXISTS(SELECT 1 FROM Outbox WHERE owner=:uid AND kind=:kind AND target=:target)")
+    suspend fun hasQueued(uid: String, kind: String, target: String): Boolean
     @Query("SELECT * FROM MentorRequest WHERE owner=:uid ORDER BY created DESC") fun mentorship(uid: String): Flow<List<MentorRequest>>
     @Query("DELETE FROM MentorRequest WHERE owner=:uid AND status NOT IN ('Queued','Not sent')") suspend fun clearMentorship(uid: String)
     @Upsert suspend fun save(request: MentorRequest)
@@ -130,12 +171,21 @@ interface Store {
     @Query("DELETE FROM PrayerReceipt WHERE owner=:uid") suspend fun deleteReceipts(uid: String)
     @Query("DELETE FROM Outbox WHERE owner=:uid") suspend fun deleteOutbox(uid: String)
     @Query("DELETE FROM Prayed WHERE owner=:uid") suspend fun deletePrayed(uid: String)
+    @Query("DELETE FROM PrayerReceipt WHERE owner=:uid AND post NOT IN (SELECT id FROM WallPost WHERE owner=:uid)") suspend fun clearOrphanReceipts(uid: String)
+    @Query("DELETE FROM PrayerPreview WHERE owner=:uid AND post NOT IN (SELECT id FROM WallPost WHERE owner=:uid)") suspend fun clearOrphanPreviews(uid: String)
+
+    @Query("SELECT * FROM Notice WHERE owner=:uid AND dismissed=0 ORDER BY created DESC") fun notices(uid: String): Flow<List<Notice>>
+    // Ignoring existing rows keeps a dismissed notice hidden until the server drops it.
+    @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun saveNotices(notices: List<Notice>)
+    @Query("DELETE FROM Notice WHERE owner=:uid AND id NOT IN (:keep)") suspend fun pruneNotices(uid: String, keep: List<String>)
+    @Query("UPDATE Notice SET dismissed=1 WHERE owner=:uid AND id=:id") suspend fun dismissNotice(uid: String, id: String)
+    @Query("DELETE FROM Notice WHERE owner=:uid") suspend fun deleteNotices(uid: String)
 }
 
 @Database(
     entities = [Journal::class, VerseMark::class, WallPost::class, PrayerReceipt::class, PrayerPreview::class,
-        Prayed::class, MentorRequest::class, Outbox::class, Member::class],
-    version = 2,
+        Prayed::class, Liked::class, CommentCache::class, MentorRequest::class, Notice::class, Outbox::class, Member::class],
+    version = 6,
     exportSchema = false
 )
 abstract class FlourishDatabase : RoomDatabase() {
@@ -153,7 +203,37 @@ abstract class FlourishDatabase : RoomDatabase() {
             }
         }
 
+        private val moderatorNotices = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS Notice (owner TEXT NOT NULL, id TEXT NOT NULL, message TEXT NOT NULL, " +
+                    "created INTEGER NOT NULL, dismissed INTEGER NOT NULL, PRIMARY KEY(owner, id))")
+            }
+        }
+
+        private val testimonies = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE WallPost ADD COLUMN kind TEXT NOT NULL DEFAULT 'prayer'")
+                db.execSQL("ALTER TABLE WallPost ADD COLUMN likeCount INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE WallPost ADD COLUMN commentCount INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE TABLE IF NOT EXISTS Liked (owner TEXT NOT NULL, post TEXT NOT NULL, PRIMARY KEY(owner, post))")
+            }
+        }
+
+        private val cachedComments = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS CommentCache (owner TEXT NOT NULL, post TEXT NOT NULL, id TEXT NOT NULL, " +
+                    "name TEXT NOT NULL, photo TEXT NOT NULL, text TEXT NOT NULL, created INTEGER NOT NULL, reply TEXT NOT NULL, " +
+                    "repliedAt INTEGER NOT NULL, mine INTEGER NOT NULL, PRIMARY KEY(owner, post, id))")
+            }
+        }
+
+        private val ownerFlag = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE Member ADD COLUMN appOwner INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun open(context: Context) = Room.databaseBuilder(context, FlourishDatabase::class.java, "flourish.db")
-            .addMigrations(photosAndCounts).build()
+            .addMigrations(photosAndCounts, moderatorNotices, testimonies, cachedComments, ownerFlag).build()
     }
 }

@@ -10,6 +10,7 @@ import java.io.File
 
 data class Book(val code: String, val name: String, val chapters: Int)
 enum class BibleVersion(val id: String, val fullName: String, val abbreviation: String, val assetName: String) {
+    BSB("bsb", "Berean Standard Bible", "BSB", "bsb-v1.db"),
     WEB("web", "World English Bible", "WEB", "web-v1.db"),
     KJV("kjv", "King James Version", "KJV", "kjv-v1.db");
 
@@ -18,7 +19,7 @@ enum class BibleVersion(val id: String, val fullName: String, val abbreviation: 
     fun markKey(referenceKey: String) = if (this == WEB) referenceKey else "$id|$referenceKey"
 
     companion object {
-        fun fromId(id: String?) = entries.firstOrNull { it.id == id } ?: WEB
+        fun fromId(id: String?) = entries.firstOrNull { it.id == id } ?: BSB
         fun fromMarkKey(key: String) = entries.firstOrNull { it != WEB && key.startsWith("${it.id}|") } ?: WEB
         fun referenceKey(markKey: String): String {
             val version = fromMarkKey(markKey)

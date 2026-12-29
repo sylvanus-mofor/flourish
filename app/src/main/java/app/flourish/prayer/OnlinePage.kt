@@ -2,6 +2,8 @@ package app.flourish.prayer
 
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -120,6 +122,22 @@ internal fun rememberCommunityUid(community: Community): String? {
 internal val LocalSignedInMember = staticCompositionLocalOf<Member?> { null }
 internal val LocalOpenAccount = staticCompositionLocalOf<(() -> Unit)?> { null }
 
+@Composable
+private fun rememberIsOnline(): Boolean {
+    val context = LocalContext.current
+    val manager = remember(context) { context.getSystemService(ConnectivityManager::class.java) }
+    var online by remember { mutableStateOf(manager.activeNetwork != null) }
+    DisposableEffect(manager) {
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) { online = true }
+            override fun onLost(network: Network) { online = manager.activeNetwork != null }
+        }
+        manager.registerDefaultNetworkCallback(callback)
+        onDispose { manager.unregisterNetworkCallback(callback) }
+    }
+    return online
+}
+
 /** Top-right avatar for the main tabs. Shows nothing when signed out. */
 @Composable
 internal fun AccountAction() {
@@ -152,7 +170,7 @@ internal fun OnlinePage(
     val uid = rememberCommunityUid(community)
     if (!community.enabled) Page(if (plus) "Flourish Supporter" else "Prayer wall") {
         back?.let { TextButton(it) { ActionLabel("Back", Icons.AutoMirrored.Filled.ArrowBack) } }
-        Text("This build is not connected to Firebase. Offline prayer, Scripture and your journal are still available.")
+        EmptyState(R.drawable.empty_offline, "Community is off", "Prayer, Scripture and your journal still work offline.")
     } else {
         val owner = uid
         if (owner == null) Account(community, plus, tradition, run, notify, back)
@@ -574,9 +592,15 @@ private fun MemberPage(
                         outbox.filter { it.error.isNotEmpty() }.forEach { action ->
                             val actionLabel = when (action.kind) {
                                 "post" -> "prayer request"
+                                "testimony" -> "testimony"
                                 "pray" -> "prayer"
                                 "unpray" -> "prayer removal"
+                                "like" -> "like"
+                                "unlike" -> "like removal"
+                                "comment" -> "comment"
+                                "reply" -> "reply"
                                 "report" -> "report"
+                                "delete" -> "request deletion"
                                 "mentor" -> "mentorship request"
                                 else -> action.kind
                             }
@@ -586,10 +610,12 @@ private fun MemberPage(
                                     TextButton({
                                         run {
                                             app.database.withTransaction {
-                                                if (action.kind == "post") store.postStatus(owner, action.id, "Queued")
+                                                if (action.kind == "post" || action.kind == "testimony") store.postStatus(owner, action.id, "Queued")
                                                 if (action.kind == "mentor") store.mentorStatus(owner, action.id, "Queued")
                                                 if (action.kind == "pray") store.save(Prayed(owner, action.target))
                                                 if (action.kind == "unpray") store.unpray(owner, action.target)
+                                                if (action.kind == "like") store.save(Liked(owner, action.target))
+                                                if (action.kind == "unlike") store.unlike(owner, action.target)
                                                 store.error(action.id, "")
                                             }
                                             community.schedule(owner, periodic = false)
@@ -598,7 +624,7 @@ private fun MemberPage(
                                     TextButton({
                                         run {
                                             app.database.withTransaction {
-                                                if (action.kind == "post") store.deletePost(owner, action.id)
+                                                if (action.kind == "post" || action.kind == "testimony") store.deletePost(owner, action.id)
                                                 if (action.kind == "mentor") store.deleteMentorRequest(owner, action.id)
                                                 store.finish(action.id)
                                             }
@@ -619,7 +645,7 @@ private fun MemberPage(
                         } else if (plus) {
                             Plus(app, activeMember, now, bibleVersion, tradition, run, notify)
                         } else {
-                            Wall(app, owner, now, activeMember.plusUntil > now, run, notify)
+                            Wall(app, owner, now, activeMember.plusUntil > now, activeMember.moderator, run, notify)
                         }
                     }
                 }
@@ -971,28 +997,83 @@ private fun Wall(
     owner: String,
     now: Long,
     supporter: Boolean,
+    moderator: Boolean,
     run: RunAction,
     notify: suspend (String) -> Unit
 ) {
     val store = app.database.store()
     val community = app.community
-    val posts by remember(owner) { store.wall(owner) }.collectAsStateWithLifecycle(emptyList())
+    val allPosts by remember(owner) { store.wall(owner) }.collectAsStateWithLifecycle(emptyList())
     val prayed by remember(owner) { store.prayed(owner) }.collectAsStateWithLifecycle(emptyList())
+    val liked by remember(owner) { store.liked(owner) }.collectAsStateWithLifecycle(emptyList())
     val previews by remember(owner) { store.previews(owner) }.collectAsStateWithLifecycle(emptyList())
+    val notices by remember(owner) { store.notices(owner) }.collectAsStateWithLifecycle(emptyList())
+    var section by rememberSaveable { mutableStateOf(PRAYERS_SECTION) }
     var filter by rememberSaveable { mutableStateOf("All") }
     var create by remember { mutableStateOf(false) }
     var report by remember { mutableStateOf<String?>(null) }
     var people by remember { mutableStateOf<String?>(null) }
+    var commenting by remember { mutableStateOf<String?>(null) }
+    var deleting by remember { mutableStateOf<DeleteRequest?>(null) }
 
+    val testimonies = section == TESTIMONIES_SECTION
+    val posts = remember(allPosts, testimonies) { allPosts.filter { (it.kind == "testimony") == testimonies } }
     val ownPosts = remember(posts) { posts.filter { it.mine } }
     val communityPosts = remember(posts) { posts.filterNot { it.mine } }
     val prayedIds = remember(prayed) { prayed.toSet() }
+    val likedIds = remember(liked) { liked.toSet() }
+    val online = rememberIsOnline()
+    val noun = if (testimonies) "testimonies" else "requests"
     val peopleByPost = remember(previews, supporter) {
         if (supporter) previews.groupBy({ it.post }, { AvatarPerson(it.name, it.photo) }) else emptyMap()
     }
+    val communityCard: @Composable (WallPost) -> Unit = { post ->
+        if (testimonies) TestimonyCard(
+            post = post,
+            now = now,
+            liked = post.id in likedIds,
+            like = { run { community.like(post.id) } },
+            unlike = { run { community.unlike(post.id) } },
+            report = { report = post.id },
+            onDelete = if (moderator) ({ deleting = DeleteRequest(post.id, true) }) else null,
+            openComments = { commenting = post.id },
+            supporter = supporter
+        ) else CommunityPrayerCard(
+            post = post,
+            now = now,
+            prayed = post.id in prayedIds,
+            people = peopleByPost[post.id].orEmpty(),
+            supporter = supporter,
+            pray = { run { community.pray(post.id) } },
+            unpray = { run { community.unpray(post.id) } },
+            report = { report = post.id },
+            onDelete = if (moderator) ({ deleting = DeleteRequest(post.id, true) }) else null,
+            onSeePrayers = { people = post.id }
+        )
+    }
+    val ownCard: @Composable (WallPost) -> Unit = { post ->
+        if (testimonies) TestimonyCard(
+            post = post,
+            now = now,
+            liked = false,
+            like = {},
+            unlike = {},
+            report = {},
+            onDelete = { deleting = DeleteRequest(post.id, false) },
+            openComments = { commenting = post.id }
+        ) else OwnPrayerCard(post, now, peopleByPost[post.id].orEmpty(), { deleting = DeleteRequest(post.id, false) }) { people = post.id }
+    }
+
+    notices.filterNot { it.id.startsWith(FEEDBACK_NOTICE_PREFIX) }.forEach { notice ->
+        Panel("Update from moderators") {
+            Text(notice.message, color = FlourishTokens.TextSecondary)
+            TextButton({ run { community.dismissNotice(notice.id) } }) { ActionLabel("Dismiss", Icons.Filled.Close) }
+        }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)) {
-        Action("Request prayer", icon = Icons.Filled.Add) { create = true }
+        WallSwitch(section) { section = it; filter = "All" }
+        Action(if (testimonies) "Share testimony" else "Request prayer", icon = Icons.Filled.Add) { create = true }
         Row(horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)) {
             FilterChip(filter == "All", { filter = "All" }, label = { Text("All") })
             FilterChip(
@@ -1011,76 +1092,43 @@ private fun Wall(
     when (filter) {
         "Community" -> {
             if (communityPosts.isEmpty()) {
-                Panel("A quiet moment") {
-                    Text(
-                        "No community requests right now. Pull down to refresh or share your own request.",
-                        color = FlourishTokens.TextSecondary
-                    )
-                }
+                if (online) EmptyState(R.drawable.empty_prayer_wall, "A quiet moment", "No $noun right now. Pull down to refresh.")
+                else EmptyState(R.drawable.empty_offline, "You are offline", "${noun.replaceFirstChar { it.uppercase() }} will appear when you reconnect.")
             } else {
-                communityPosts.forEach { post ->
-                    CommunityPrayerCard(
-                        post = post,
-                        now = now,
-                        prayed = post.id in prayedIds,
-                        people = peopleByPost[post.id].orEmpty(),
-                        supporter = supporter,
-                        pray = { run { community.pray(post.id) } },
-                        unpray = { run { community.unpray(post.id) } },
-                        report = { report = post.id },
-                        onSeePrayers = { people = post.id }
-                    )
-                }
+                communityPosts.forEach { communityCard(it) }
             }
         }
         "Yours" -> {
             if (ownPosts.isEmpty()) {
-                Panel("No requests yet") {
-                    Text(
-                        "Requests you share appear here with their review status.",
-                        color = FlourishTokens.TextSecondary
-                    )
-                }
+                EmptyState(
+                    R.drawable.empty_prayer_wall,
+                    if (testimonies) "No testimonies yet" else "No requests yet",
+                    "${noun.replaceFirstChar { it.uppercase() }} you share appear here with their status."
+                )
             } else {
-                ownPosts.forEach { post ->
-                    OwnPrayerCard(post, now, peopleByPost[post.id].orEmpty()) { people = post.id }
-                }
+                ownPosts.forEach { ownCard(it) }
             }
         }
         else -> {
             if (posts.isEmpty()) {
-                Panel("A quiet moment") {
-                    Text(
-                        "There are no requests on the wall right now. Share what is on your heart to get started.",
-                        color = FlourishTokens.TextSecondary
-                    )
-                }
+                if (online) EmptyState(
+                    R.drawable.empty_prayer_wall,
+                    "A quiet moment",
+                    if (testimonies) "Share what God has done in your life to encourage others." else "Share what is on your heart to get started."
+                )
+                else EmptyState(R.drawable.empty_offline, "You are offline", "${noun.replaceFirstChar { it.uppercase() }} will appear when you reconnect.")
             } else {
                 if (communityPosts.isNotEmpty()) {
-                    WallSectionTitle("Community requests")
-                    communityPosts.forEach { post ->
-                        CommunityPrayerCard(
-                            post = post,
-                            now = now,
-                            prayed = post.id in prayedIds,
-                            people = peopleByPost[post.id].orEmpty(),
-                            supporter = supporter,
-                            pray = { run { community.pray(post.id) } },
-                            unpray = { run { community.unpray(post.id) } },
-                            report = { report = post.id },
-                            onSeePrayers = { people = post.id }
-                        )
-                    }
+                    WallSectionTitle(if (testimonies) "Community testimonies" else "Community requests")
+                    communityPosts.forEach { communityCard(it) }
                 }
                 if (ownPosts.isNotEmpty()) {
-                    WallSectionTitle("Your requests")
-                    ownPosts.forEach { post ->
-                        OwnPrayerCard(post, now, peopleByPost[post.id].orEmpty()) { people = post.id }
-                    }
+                    WallSectionTitle(if (testimonies) "Your testimonies" else "Your requests")
+                    ownPosts.forEach { ownCard(it) }
                 }
                 if (communityPosts.isEmpty()) {
                     Text(
-                        "No other community requests right now. Pull down to check for updates.",
+                        "No other community $noun right now. Pull down to check for updates.",
                         color = FlourishTokens.TextSecondary,
                         style = MaterialTheme.typography.bodyMedium
                     )
@@ -1091,24 +1139,25 @@ private fun Wall(
 
     AnimatedDialog(create.takeIf { it }) {
         MessageDialog(
-            title = "Request prayer",
-            label = "What can we pray for?",
+            title = if (testimonies) "Share testimony" else "Request prayer",
+            label = if (testimonies) "What has God done for you?" else "What can we pray for?",
             max = 1000,
-            action = "Share request",
+            action = if (testimonies) "Share testimony" else "Share request",
             close = { create = false },
-            supportingText = "Moderators review requests before they appear on the wall."
+            supportingText = if (testimonies) "Moderators review testimonies before they appear on the wall."
+            else "Moderators review requests before they appear on the wall."
         ) {
             run {
-                community.post(it)
+                community.post(it, testimonies)
                 create = false
-                notify("Request shared for review.")
+                notify(if (testimonies) "Testimony shared for review." else "Request shared for review.")
             }
         }
     }
 
     AnimatedDialog(report) { id ->
         MessageDialog(
-            title = "Report this request",
+            title = if (testimonies) "Report this testimony" else "Report this request",
             label = "Reason",
             max = 300,
             action = "Send report",
@@ -1123,7 +1172,42 @@ private fun Wall(
     }
 
     AnimatedDialog(people) { id -> PrayerPeopleDialog(app, owner, id) { people = null } }
+
+    AnimatedDialog(commenting) { id ->
+        val post = allPosts.find { it.id == id }
+        if (post != null) TestimonyCommentsDialog(app, post, now, supporter, run, notify) { commenting = null }
+        else LaunchedEffect(Unit) { commenting = null }
+    }
+
+    AnimatedDialog(deleting) { request ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text(if (testimonies) "Delete this testimony?" else "Delete this request?") },
+            text = {
+                Text(
+                    when {
+                        testimonies && request.moderator -> "This permanently removes the testimony for everyone. Anyone who reported it will be told it was removed."
+                        testimonies -> "This permanently removes your testimony with its likes and comments for everyone. This cannot be undone."
+                        request.moderator -> "This permanently removes the request for everyone. Anyone who reported it will be told it was removed."
+                        else -> "This permanently removes your request and its prayer count for everyone. This cannot be undone."
+                    }
+                )
+            },
+            confirmButton = {
+                TextButton({
+                    deleting = null
+                    run {
+                        if (request.moderator) community.moderatorDelete(request.post) else community.deletePost(request.post)
+                        notify(if (testimonies) "Testimony deleted." else "Request deleted.")
+                    }
+                }) { ActionLabel("Delete", Icons.Filled.Delete, color = FlourishTokens.Danger) }
+            },
+            dismissButton = { TextButton({ deleting = null }) { ActionLabel("Cancel", Icons.Filled.Close) } }
+        )
+    }
 }
+
+private data class DeleteRequest(val post: String, val moderator: Boolean)
 
 @Composable
 internal fun PrayerPeopleDialog(app: FlourishApp, owner: String, id: String, close: () -> Unit) {
@@ -1177,7 +1261,7 @@ internal fun PrayerPeopleDialog(app: FlourishApp, owner: String, id: String, clo
 internal val LocalOpenSupporter = staticCompositionLocalOf<(() -> Unit)?> { null }
 
 @Composable
-private fun SupporterNudge() {
+internal fun SupporterNudge(label: String = "See who prayed and from where") {
     val open = LocalOpenSupporter.current ?: return
     Row(
         modifier = Modifier.clip(RoundedCornerShape(FlourishTokens.Radius.Small)).minimumInteractiveComponentSize()
@@ -1187,7 +1271,7 @@ private fun SupporterNudge() {
     ) {
         Icon(Icons.Filled.Group, null, Modifier.size(FlourishTokens.IconSize.Small), tint = FlourishTokens.Secondary)
         Text(
-            "See who prayed and from where",
+            label,
             color = LocalFlourishPalette.current.secondaryText,
             style = MaterialTheme.typography.labelMedium
         )
@@ -1243,7 +1327,7 @@ internal fun PrayerCount(count: Int, people: List<AvatarPerson>, onClick: (() ->
 }
 
 @Composable
-private fun OwnPrayerCard(post: WallPost, now: Long, people: List<AvatarPerson>, onSeePrayers: () -> Unit) {
+private fun OwnPrayerCard(post: WallPost, now: Long, people: List<AvatarPerson>, onDelete: () -> Unit, onSeePrayers: () -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(FlourishTokens.Radius.Medium),
@@ -1270,6 +1354,7 @@ private fun OwnPrayerCard(post: WallPost, now: Long, people: List<AvatarPerson>,
             if (post.status == "Published") {
                 PrayerCount(post.prayerCount, people, onSeePrayers.takeIf { post.prayerCount > 0 })
             }
+            TextButton(onDelete) { ActionLabel("Delete request", Icons.Filled.Delete, color = FlourishTokens.Danger) }
         }
     }
 }
@@ -1280,7 +1365,7 @@ private fun WallSectionTitle(title: String) {
 }
 
 @Composable
-private fun PrayerStatus(status: String) {
+internal fun PrayerStatus(status: String) {
     val published = status == "Published"
     val notSent = status == "Not sent" || status == "Removed"
     val label = when (status) {
@@ -1325,6 +1410,7 @@ private fun CommunityPrayerCard(
     pray: () -> Unit,
     unpray: () -> Unit,
     report: () -> Unit,
+    onDelete: (() -> Unit)?,
     onSeePrayers: () -> Unit
 ) {
     var menuOpen by remember { mutableStateOf(false) }
@@ -1382,6 +1468,21 @@ private fun CommunityPrayerCard(
                                 report()
                             }
                         )
+                        if (onDelete != null) DropdownMenuItem(
+                            text = { Text("Delete request", color = FlourishTokens.Danger) },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Filled.Delete,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(FlourishTokens.IconSize.Small),
+                                    tint = FlourishTokens.Danger
+                                )
+                            },
+                            onClick = {
+                                menuOpen = false
+                                onDelete()
+                            }
+                        )
                     }
                 }
             }
@@ -1402,7 +1503,7 @@ private fun CommunityPrayerCard(
     }
 }
 
-private fun formatPostTime(created: Long, now: Long): String {
+internal fun formatPostTime(created: Long, now: Long): String {
     if (created <= 0L) return ""
     val zone = ZoneId.systemDefault()
     val createdDate = Instant.ofEpochMilli(created).atZone(zone).toLocalDate()
@@ -1418,6 +1519,7 @@ private fun formatPostTime(created: Long, now: Long): String {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Moderation(
     community: Community,
@@ -1429,12 +1531,12 @@ private fun Moderation(
     var rows by remember { mutableStateOf<Map<*, *>?>(null) }
     var busy by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { run { rows = community.call("moderation") } }
-    fun update(kind: String, id: String, message: String, mentor: String = "") {
+    fun update(kind: String, id: String, message: String, mentor: String = "", comment: String = "") {
         if (busy) return
         run {
             busy = true
             try {
-                community.call("moderationAction", mapOf("kind" to kind, "id" to id, "mentor" to mentor))
+                community.call("moderationAction", mapOf("kind" to kind, "id" to id, "mentor" to mentor, "comment" to comment))
                 rows = community.call("moderation")
                 refresh()
                 notify(message)
@@ -1456,16 +1558,18 @@ private fun Moderation(
                     Text("Loading moderation queue…", color = FlourishTokens.TextSecondary)
                 } else {
                     val pending = listing.rows("pending")
-                    Text("Pending requests (${pending.size})", style = MaterialTheme.typography.titleMedium, color = FlourishTokens.Primary)
-                    if (pending.isEmpty()) Text("No requests awaiting review.", color = FlourishTokens.TextSecondary)
+                    Text("Pending posts (${pending.size})", style = MaterialTheme.typography.titleMedium, color = FlourishTokens.Primary)
+                    if (pending.isEmpty()) Text("No posts awaiting review.", color = FlourishTokens.TextSecondary)
                     pending.forEachIndexed { index, row ->
                         if (index > 0) HairlineDivider()
+                        val testimony = row.optString("kind") == "testimony"
+                        val noun = if (testimony) "Testimony" else "Request"
                         Column(verticalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.XSmall)) {
-                            Text(row.string("author"), style = MaterialTheme.typography.labelLarge)
+                            Text(if (testimony) "${row.string("author")} (testimony)" else row.string("author"), style = MaterialTheme.typography.labelLarge)
                             Text(row.string("text"), style = MaterialTheme.typography.bodyMedium)
                             Row(horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)) {
-                                TextButton({ update("publish", row.string("id"), "Request published.") }, enabled = !busy)                                 { ActionLabel("Publish", Icons.Filled.CheckCircle) }
-                                TextButton({ update("hide", row.string("id"), "Request rejected.") }, enabled = !busy) {
+                                TextButton({ update("publish", row.string("id"), "$noun published.") }, enabled = !busy)                                 { ActionLabel("Publish", Icons.Filled.CheckCircle) }
+                                TextButton({ update("hide", row.string("id"), "$noun rejected.") }, enabled = !busy) {
                                                                     ActionLabel("Reject", Icons.Filled.Close, color = FlourishTokens.Danger)
                                 }
                             }
@@ -1501,12 +1605,22 @@ private fun Moderation(
                     if (reports.isEmpty()) Text("No open reports.", color = FlourishTokens.TextSecondary)
                     reports.forEachIndexed { index, row ->
                         if (index > 0) HairlineDivider()
+                        val commentId = row.optString("comment")
                         Column(verticalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.XSmall)) {
-                            Text(row.string("text"), style = MaterialTheme.typography.bodyMedium)
+                            Text(if (commentId.isNotEmpty()) "Comment: ${row.string("text")}" else row.string("text"), style = MaterialTheme.typography.bodyMedium)
                             Text("Reason: ${row.string("reason")}", color = FlourishTokens.TextSecondary, style = MaterialTheme.typography.bodySmall)
-                            Row(horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)) {
-                                TextButton({ update("hide", row.string("post"), "Post hidden.") }, enabled = !busy) {
-                                    ActionLabel("Hide post", Icons.Filled.VisibilityOff, color = FlourishTokens.Danger)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)) {
+                                if (commentId.isNotEmpty()) {
+                                    TextButton({ update("deleteComment", row.string("post"), "Comment deleted.", comment = commentId) }, enabled = !busy) {
+                                        ActionLabel("Delete comment", Icons.Filled.Delete, color = FlourishTokens.Danger)
+                                    }
+                                } else {
+                                    TextButton({ update("hide", row.string("post"), "Post hidden.") }, enabled = !busy) {
+                                        ActionLabel("Hide post", Icons.Filled.VisibilityOff, color = FlourishTokens.Danger)
+                                    }
+                                    TextButton({ update("delete", row.string("post"), "Post deleted. Reporters were notified.") }, enabled = !busy) {
+                                        ActionLabel("Delete post", Icons.Filled.Delete, color = FlourishTokens.Danger)
+                                    }
                                 }
                                 TextButton({ update("resolve", row.string("id"), "Report resolved.") }, enabled = !busy) { ActionLabel("Resolve", Icons.Filled.CheckCircle) }
                             }
@@ -1562,20 +1676,26 @@ private fun Plus(
     val orderedJourneys = remember(tradition) { Content.journeysFor(tradition) }
     val planPrefs = remember(member.uid) { app.getSharedPreferences("plans", 0) }
     var progressVersion by remember { mutableIntStateOf(0) }
+    val today = remember(now) { Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).toLocalDate() }
     val doneByJourney = remember(progressVersion, orderedJourneys, member.uid) {
         orderedJourneys.associate { journey ->
             journey.title to journey.steps.indices.map { planPrefs.getBoolean("${member.uid}:${journey.title}:$it", false) }
+        }
+    }
+    val unlockedByJourney = remember(progressVersion, doneByJourney, today, member.uid) {
+        doneByJourney.mapValues { (title, done) ->
+            val startDate = planPrefs.getString("${member.uid}:$title:start", null)?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+            Content.unlockedDays(startDate, today, done)
         }
     }
     val start = remember(member.uid) {
         Content.nextStep(orderedJourneys) { title, day -> doneByJourney[title]?.getOrNull(day) == true }
     }
     var journeyTitle by rememberSaveable { mutableStateOf(start.first.title) }
-    var planDay by rememberSaveable { mutableIntStateOf(start.second) }
+    var planDay by rememberSaveable { mutableIntStateOf(start.second.coerceAtMost(unlockedByJourney.getValue(start.first.title) - 1)) }
     val selectedJourney = remember(journeyTitle, orderedJourneys) {
         orderedJourneys.find { it.title == journeyTitle } ?: orderedJourneys.first()
     }
-    val today = remember(now) { Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).toLocalDate() }
     val practiceDays = remember(progressVersion, member.uid) {
         val prefix = "${member.uid}:practice:"
         planPrefs.all.keys.filter { it.startsWith(prefix) }
@@ -1732,7 +1852,8 @@ private fun Plus(
             primary = false
         )
     } else {
-        val safeDay = planDay.coerceIn(0, selectedJourney.steps.lastIndex)
+        val unlocked = unlockedByJourney.getValue(selectedJourney.title)
+        val safeDay = planDay.coerceIn(0, minOf(selectedJourney.steps.lastIndex, unlocked - 1))
         SupporterWelcome(
             member = member,
             streak = Content.streak(practiceDays, today),
@@ -1746,11 +1867,16 @@ private fun Plus(
                     tradition = tradition,
                     day = safeDay,
                     done = doneByJourney.getValue(selectedJourney.title),
-                    onDay = { planDay = it },
+                    onDay = {
+                        if (it < unlocked) planDay = it
+                        else run { notify(dayOpensText(it, it - unlocked + 1) + ". Take one day at a time.") }
+                    },
                     onToggle = { checked ->
+                        val startKey = "${member.uid}:${selectedJourney.title}:start"
                         planPrefs.edit().apply {
                             putBoolean("${member.uid}:${selectedJourney.title}:$safeDay", checked)
                             if (checked) putBoolean("${member.uid}:practice:$today", true)
+                            if (checked && !planPrefs.contains(startKey)) putString(startKey, today.toString())
                         }.apply()
                         progressVersion++
                     }
@@ -1768,6 +1894,7 @@ private fun Plus(
         ) { journey ->
             journeyTitle = journey.title
             planDay = doneByJourney.getValue(journey.title).indexOfFirst { !it }.coerceAtLeast(0)
+                .coerceAtMost(unlockedByJourney.getValue(journey.title) - 1)
         }
         Box(Modifier.bringIntoViewRequester(sections.getValue(SupporterSection.Circle))) {
             PrayerCirclePanel(circlePosts, circlePeople) { circleDialog = it }
@@ -2000,7 +2127,7 @@ private fun billingPeriod(period: String): String = when (period) {
 }
 
 @Composable
-private fun MessageDialog(
+internal fun MessageDialog(
     title: String,
     label: String,
     max: Int,

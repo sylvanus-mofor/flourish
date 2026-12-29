@@ -6,6 +6,7 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.TextStyle
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 
 data class Passage(val book: String, val chapter: Int, val first: Int, val last: Int = first)
@@ -176,6 +177,116 @@ object Content {
             ),
             extraPassages = listOf(Passage("PSA", 30, 2), Passage("JAS", 5, 14, 15), Passage("2CO", 12, 9)),
             keywords = setOf("healing", "illness", "sick", "pain", "recovery", "health")
+        ),
+        Topic(
+            title = "Wedding",
+            readings = listOf(
+                Reflection("Wedding", Passage("RUT", 1, 16), "Vows are promises made before God and the people who love you. Ask for the grace to keep them on ordinary days as well as joyful ones.", "Lord, bless this couple and make their promises strong and sincere. Amen."),
+                Reflection("Wedding", Passage("JHN", 2, 1, 11), "Jesus was present at a wedding and cared that the celebration did not run dry. Invite him into the planning, the nerves and the day itself.", "Jesus, be the honored guest at this wedding and fill it with joy. Amen."),
+                Reflection("Wedding", Passage("SNG", 8, 6, 7), "Love that lasts is guarded and tended. Take a quiet moment to thank God for the person you are marrying or celebrating with.", "God of love, seal this union with your faithfulness. Amen."),
+                Reflection("Wedding", Passage("ROM", 12, 9, 10), "A good marriage begins with honor, sincerity and small kindnesses repeated over time. Choose one way to put the other first today.", "Father, teach us to love without pretending and to honor each other. Amen.")
+            ),
+            extraPassages = listOf(Passage("PSA", 127, 1), Passage("PRO", 18, 22), Passage("1JN", 4, 12)),
+            keywords = setOf("wedding", "engaged", "engagement", "fiance", "fiancee", "bride", "groom", "newlywed")
+        ),
+        Topic(
+            title = "Childbirth",
+            readings = listOf(
+                Reflection("Childbirth", Passage("PSA", 139, 13, 14), "This child is known and loved by God before taking a first breath. Give thanks for the life being knit together.", "Creator God, thank you for this new life. Keep mother and baby safe. Amen."),
+                Reflection("Childbirth", Passage("ISA", 41, 13), "Fear and pain are real in labor, and so is God's steady hand. Pray alongside your medical team and lean on those who are with you.", "Lord, hold my hand through every moment and give strength and calm. Amen."),
+                Reflection("Childbirth", Passage("JHN", 16, 21), "Joy often follows the hardest hours. Hold on to the hope of meeting your child.", "Jesus, carry us through the pain and turn it into gladness. Amen."),
+                Reflection("Childbirth", Passage("1SA", 1, 27), "Whether the child came easily or after long waiting, this is a gift to receive with thanks. Dedicate the days ahead to God.", "Father, thank you for this child. Help us raise them in your love. Amen.")
+            ),
+            extraPassages = listOf(Passage("PSA", 22, 9, 10), Passage("ISA", 40, 11), Passage("PSA", 121, 7, 8)),
+            keywords = setOf("childbirth", "pregnant", "pregnancy", "labor", "delivery", "baby", "newborn", "birth", "expecting")
+        ),
+        Topic(
+            title = "Homecoming",
+            readings = listOf(
+                Reflection("Homecoming", Passage("LUK", 15, 20), "A welcome home can be full of joy and a little awkward. Let love lead and let the past rest, as the father in Jesus' story did.", "Father, help us welcome one another home with open arms. Amen."),
+                Reflection("Homecoming", Passage("PSA", 121, 7, 8), "God keeps watch over every going out and coming in. Give thanks for a safe return.", "Lord, thank you for bringing us home safely. Keep watch over us now. Amen."),
+                Reflection("Homecoming", Passage("PSA", 126, 1, 3), "Some returns feel like a dream after a long absence. Let gladness and gratitude have room to speak.", "God, you have done great things for us and we are glad. Amen."),
+                Reflection("Homecoming", Passage("NUM", 6, 24, 26), "Coming home can bring change, tiredness and adjustment. Speak a blessing over the people and places you return to.", "Lord, bless us and keep us and give us peace as we settle together. Amen.")
+            ),
+            extraPassages = listOf(Passage("PSA", 122, 1), Passage("LUK", 15, 24), Passage("PSA", 107, 30)),
+            keywords = setOf("homecoming", "reunion", "returning", "returned", "deployment", "deployed")
+        ),
+        Topic(
+            title = "New home",
+            readings = listOf(
+                Reflection("New home", Passage("JOS", 24, 15), "A new place is a chance to decide what kind of home you want to build. Choose one habit that will keep God at the center.", "Lord, may this home be a place that serves you. Amen."),
+                Reflection("New home", Passage("PSA", 127, 1), "Boxes and paperwork are not the foundation of a home. Ask God to build what only he can build here.", "God, build this house with your peace and protect all who live in it. Amen."),
+                Reflection("New home", Passage("PSA", 84, 3), "Even the sparrow finds a place to rest near God. Trust that you will find yours in this new setting.", "Father, help us feel at home and find belonging here. Amen."),
+                Reflection("New home", Passage("DEU", 31, 8), "Leaving the familiar can be unsettling. God goes ahead of you into every room and every new street.", "Lord, go before us and help us not to be afraid. Amen.")
+            ),
+            extraPassages = listOf(Passage("PRO", 24, 3, 4), Passage("PSA", 16, 5, 6), Passage("JOS", 1, 9)),
+            keywords = setOf("moving", "moved", "relocating", "relocation", "apartment", "house", "housewarming", "mortgage")
+        ),
+        Topic(
+            title = "Travel",
+            readings = listOf(
+                Reflection("Travel", Passage("PSA", 91, 11, 12), "Before you set out, name the people and plans you are leaving in God's care. Then travel with a lighter heart.", "Lord, guard me on the road and bring me safely to my destination. Amen."),
+                Reflection("Travel", Passage("ISA", 43, 2), "Delays and unfamiliar places can be stressful. You do not cross them alone.", "God, be with me through every wait and every crossing. Amen."),
+                Reflection("Travel", Passage("PSA", 139, 9, 10), "No distance takes you out of God's reach. Wherever you land, his hand is there to guide you.", "Father, hold me close wherever I am. Amen."),
+                Reflection("Travel", Passage("PRO", 3, 5, 6), "A journey rarely goes exactly to plan. Ask for wisdom and flexibility along the way.", "Lord, direct my steps and help me trust you when plans change. Amen.")
+            ),
+            extraPassages = listOf(Passage("GEN", 28, 15), Passage("PSA", 32, 8), Passage("JOS", 1, 9)),
+            keywords = setOf("travel", "traveling", "travelling", "trip", "journey", "flight", "voyage", "pilgrimage")
+        ),
+        Topic(
+            title = "Job search",
+            readings = listOf(
+                Reflection("Job search", Passage("JER", 29, 11), "Waiting for the right opening is hard. Hold on to the truth that God has not forgotten you and still has plans for your future.", "Lord, you know my future. Open the right door at the right time. Amen."),
+                Reflection("Job search", Passage("PSA", 25, 4, 5), "Ask for guidance before you send the next application or attend the next interview. Do the next faithful thing.", "God, show me your ways and teach me your paths. Amen."),
+                Reflection("Job search", Passage("PSA", 37, 5), "Rejection can sting. Commit this season to God and let him carry what you cannot control.", "Father, I commit my search to you. Help me trust you with the outcome. Amen."),
+                Reflection("Job search", Passage("MAT", 6, 31, 33), "Worry about provision is natural. Take one practical step today and trust that God knows what you need.", "Jesus, help me seek you first and trust you for what I need. Amen.")
+            ),
+            extraPassages = listOf(Passage("PRO", 16, 9), Passage("PSA", 32, 8), Passage("ISA", 40, 31)),
+            keywords = setOf("unemployed", "unemployment", "interview", "interviews", "jobless", "laid", "layoff", "hiring", "redundant")
+        ),
+        Topic(
+            title = "Exams",
+            readings = listOf(
+                Reflection("Exams", Passage("PRO", 2, 6), "Wisdom is a gift as well as an effort. Study with focus, then ask God to help you recall and understand.", "Lord, give me a clear mind and wisdom for this exam. Amen."),
+                Reflection("Exams", Passage("2TI", 1, 7), "Nerves are normal. Ask for a spirit of power and a sound mind rather than fear.", "God, replace my fear with calm and steady confidence. Amen."),
+                Reflection("Exams", Passage("PHP", 4, 13), "Your worth is not defined by a grade. Do your best and rest in the strength God provides.", "Christ, give me the strength I need and peace about the result. Amen."),
+                Reflection("Exams", Passage("JHN", 14, 26), "Prepare well, then trust the Spirit to bring what you have learned back to mind.", "Holy Spirit, help me remember what I have studied. Amen.")
+            ),
+            extraPassages = listOf(Passage("PRO", 1, 7), Passage("PSA", 119, 105), Passage("ISA", 26, 3)),
+            keywords = setOf("exam", "exams", "finals", "studying", "school", "graduation", "semester")
+        ),
+        Topic(
+            title = "Finances",
+            readings = listOf(
+                Reflection("Finances", Passage("MAT", 6, 26), "Money worries can crowd out everything else. Write down what you truly need this week and bring it to God plainly.", "Father, you care for me. Help me trust you with my needs. Amen."),
+                Reflection("Finances", Passage("PRO", 30, 8, 9), "Ask for enough rather than more. Contentment and honesty with money are gifts worth praying for.", "Lord, give me what I need and keep my heart free from fear and greed. Amen."),
+                Reflection("Finances", Passage("PHP", 4, 19), "God supplies what is needed, often through people and practical help. Do not be too proud to ask or to accept it.", "God, meet my needs and help me receive support with gratitude. Amen."),
+                Reflection("Finances", Passage("2CO", 9, 8), "Even in tight seasons, God can provide enough for today and something to share. Take one small step toward a plan.", "Lord, provide for my household and give me wisdom with what I have. Amen.")
+            ),
+            extraPassages = listOf(Passage("PSA", 34, 10), Passage("HEB", 13, 5, 6), Passage("PSA", 37, 25)),
+            keywords = setOf("money", "debt", "bills", "financial", "finances", "finance", "rent", "broke", "poverty")
+        ),
+        Topic(
+            title = "Parenting",
+            readings = listOf(
+                Reflection("Parenting", Passage("DEU", 6, 6, 7), "Faith is passed on in ordinary moments such as meals, car rides and bedtime. Pick one moment today to share it.", "Lord, help me teach my children about you through how I live. Amen."),
+                Reflection("Parenting", Passage("PRO", 22, 6), "Guidance takes patience over many years. Pray for your child's character more than for quick results.", "Father, guide my child's steps and give me patience to guide them well. Amen."),
+                Reflection("Parenting", Passage("EPH", 6, 4), "Firm love and gentleness belong together. Ask what your child needs from you today.", "God, make me gentle and firm in the right measure. Amen."),
+                Reflection("Parenting", Passage("MAT", 19, 14), "Jesus welcomed children and still does. Bring your child's worries and your own to him.", "Jesus, bless my child and keep them close to you. Amen.")
+            ),
+            extraPassages = listOf(Passage("PSA", 127, 3), Passage("3JN", 1, 4), Passage("ISA", 54, 13)),
+            keywords = setOf("parenting", "parent", "parents", "child", "children", "kids", "toddler", "teenager", "teenagers", "son", "daughter")
+        ),
+        Topic(
+            title = "Loneliness",
+            readings = listOf(
+                Reflection("Loneliness", Passage("PSA", 25, 16), "Tell God honestly how isolated you feel. He is not put off by it.", "Lord, turn to me and be gracious, for I feel alone. Amen."),
+                Reflection("Loneliness", Passage("DEU", 31, 6), "Feeling alone does not mean you are. Take a small step toward someone today, even a short message.", "God, you never leave me. Help me reach out to someone. Amen."),
+                Reflection("Loneliness", Passage("PSA", 68, 6), "God places the lonely in families and communities. Ask where he may be opening a door for you.", "Father, set me among people who will care for me and let me care for them. Amen."),
+                Reflection("Loneliness", Passage("MAT", 28, 20), "Jesus promises his presence to the end of the age. Sit quietly and let that be enough for this moment.", "Jesus, be near to me now and make your presence known. Amen.")
+            ),
+            extraPassages = listOf(Passage("PSA", 27, 10), Passage("ISA", 49, 15), Passage("JHN", 14, 18)),
+            keywords = setOf("lonely", "loneliness", "alone", "isolated", "isolation")
         )
     )
     val categories = topics.map { it.title }
@@ -358,6 +469,20 @@ object Content {
         val journey = started ?: journeys.firstOrNull { doneCount(it) == 0 } ?: journeys.first()
         val day = journey.steps.indices.firstOrNull { !done(journey.title, it) } ?: 0
         return journey to day
+    }
+
+    /**
+     * How many journey days are open: one per calendar day since the journey was started, so missed days stay open
+     * for catching up. Days already done always stay open. Progress saved before start dates were recorded opens one day past the furthest day done.
+     */
+    fun unlockedDays(start: LocalDate?, today: LocalDate, done: List<Boolean>): Int {
+        val doneSpan = done.lastIndexOf(true) + 1
+        val open = if (start != null) {
+            maxOf(ChronoUnit.DAYS.between(start, today).toInt().coerceAtLeast(0) + 1, doneSpan)
+        } else {
+            doneSpan + 1
+        }
+        return open.coerceIn(1, done.size.coerceAtLeast(1))
     }
 
     /** Consecutive practice days ending today, or yesterday when today is not practiced yet. */

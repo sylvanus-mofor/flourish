@@ -15,6 +15,8 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -44,6 +46,7 @@ import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Fastfood
+import androidx.compose.material.icons.filled.Highlight
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -69,6 +72,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.autofill.ContentType
@@ -123,9 +127,12 @@ class MainActivity : ComponentActivity() {
                 mutableStateOf(startupAppearance)
             }
             FlourishTheme(appearance) {
-                Flourish(app, appearance) {
-                    appearance = it
-                    prefs.edit().putString("appearance", it.name).apply()
+                Box {
+                    Flourish(app, appearance) {
+                        appearance = it
+                        prefs.edit().putString("appearance", it.name).apply()
+                    }
+                    LoadingScreen()
                 }
             }
         }
@@ -318,7 +325,8 @@ private fun Flourish(app: FlourishApp, appearance: Appearance, setAppearance: (A
                         supporter = supporter,
                         startOnSupporter = openSupporter, startSection = supporterSection,
                         onStarted = { openSupporter = false; supporterSection = null },
-                        onSupporterClosed = { supporterFrom?.let { page = it }; supporterFrom = null }) { snack.showSnackbar(it) }
+                        onSupporterClosed = { supporterFrom?.let { page = it }; supporterFrom = null },
+                        signIn = { supporterFrom = null; page = "Wall" }) { snack.showSnackbar(it) }
                 }
             }
         }
@@ -339,20 +347,57 @@ internal fun Page(title: String, content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-internal fun Panel(title: String, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+internal fun Panel(
+    title: String,
+    modifier: Modifier = Modifier,
+    header: (@Composable () -> Unit)? = null,
+    backdrop: (@Composable BoxScope.() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
     Card(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(FlourishTokens.Radius.Medium),
         colors = CardDefaults.cardColors(containerColor = FlourishTokens.SurfaceGroup),
         elevation = CardDefaults.cardElevation(defaultElevation = FlourishTokens.Elevation.None)
     ) {
-        Column(
-            Modifier.padding(FlourishTokens.Spacing.Medium),
-            verticalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)
-        ) {
-            Text(title, Modifier.semantics { heading() }, color = FlourishTokens.Primary, style = MaterialTheme.typography.titleMedium)
-            content()
+        Box {
+            backdrop?.invoke(this)
+            Column {
+                header?.invoke()
+                // Nearly opaque so body text stays legible while the photo still shows faintly through.
+                val bodySurface = if (backdrop != null) Modifier.background(FlourishTokens.SurfaceGroup.copy(alpha = BackdropBodyAlpha)) else Modifier
+                Column(
+                    Modifier.fillMaxWidth().then(bodySurface).padding(FlourishTokens.Spacing.Medium),
+                    verticalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)
+                ) {
+                    if (header == null) {
+                        Text(title, Modifier.semantics { heading() }, color = FlourishTokens.Primary, style = MaterialTheme.typography.titleMedium)
+                    }
+                    content()
+                }
+            }
         }
+    }
+}
+
+private const val BackdropBodyAlpha = 0.88f
+
+/** Spot illustration with a short title and one line of guidance, used instead of plain text when a list is empty. */
+@Composable
+internal fun EmptyState(
+    @DrawableRes image: Int,
+    title: String,
+    body: String,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier.fillMaxWidth().padding(vertical = FlourishTokens.Spacing.Large),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)
+    ) {
+        Image(painterResource(image), null, Modifier.size(FlourishTokens.Illustration.Medium))
+        Text(title, Modifier.semantics { heading() }, color = FlourishTokens.Primary, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+        Text(body, color = FlourishTokens.TextSecondary, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
     }
 }
 
@@ -643,7 +688,7 @@ private fun Today(
         }
     }
     val chosen = date.plusDays(day.toLong())
-
+    val heroMoment = Content.defaultMoment(time)
     fun topicOffsetKey(topic: String) = "situation_offset_$topic"
     fun readOffsets(): Map<String, Int> = Content.categories.associateWith { prefs.getInt(topicOffsetKey(it), 0) }
     fun advanceTopicOffset(topic: String): Int {
@@ -675,7 +720,8 @@ private fun Today(
             reflection = Content.devotional(chosen),
             bibleVersion = bibleVersion,
             run = run,
-            onAddWidget = { context.startActivity(DailyVerseWidgetConfiguration.pinIntent(context)) }
+            onAddWidget = { context.startActivity(DailyVerseWidgetConfiguration.pinIntent(context)) },
+            hero = VerseHeroes.forMoment(heroMoment, chosen)
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)) {
             OutlinedButton({ day-- }, enabled = day > 0) { ActionLabel("Previous", Icons.Filled.ChevronLeft) }
@@ -760,7 +806,8 @@ internal fun ReflectionCard(
     run: RunAction,
     relatedPassages: List<Passage> = emptyList(),
     onAnotherReflection: (() -> Unit)? = null,
-    onAddWidget: (() -> Unit)? = null
+    onAddWidget: (() -> Unit)? = null,
+    hero: VerseHeroImage? = null
 ) {
     var verses by remember(reflection) { mutableStateOf<List<Verse>?>(null) }
     var showMore by remember(reflection) { mutableStateOf(false) }
@@ -783,14 +830,20 @@ internal fun ReflectionCard(
         }
     }
     val context = LocalContext.current
-    Panel(reflection.title) {
-        verses?.let { rows ->
-            if (rows.isEmpty()) Text("This passage could not be found.")
-            else {
-                Text(rows.joinToString(" ") { it.text })
-                Text(passageReference(rows), color = FlourishTokens.Primary, style = MaterialTheme.typography.labelLarge)
-            }
-        } ?: Text("Opening Scripture…", color = FlourishTokens.TextSecondary)
+    Panel(
+        reflection.title,
+        header = hero?.let { image -> { VerseHero(image, reflection.title, verses) } },
+        backdrop = hero?.let { image -> { VerseHeroBackdrop(image, reflection.title) } }
+    ) {
+        if (hero == null) {
+            verses?.let { rows ->
+                if (rows.isEmpty()) Text("This passage could not be found.")
+                else {
+                    Text(rows.joinToString(" ") { it.text })
+                    Text(passageReference(rows), color = FlourishTokens.Primary, style = MaterialTheme.typography.labelLarge)
+                }
+            } ?: Text("Opening Scripture…", color = FlourishTokens.TextSecondary)
+        }
         Text(reflection.thought)
         Text(reflection.prayer, color = FlourishTokens.TextSecondary)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)) {
@@ -961,17 +1014,15 @@ private fun Bible(app: FlourishApp, bibleVersion: BibleVersion, setBibleVersion:
                 }
             }
             else -> {
-                if (marks.isEmpty()) item { Text("Bookmarks, highlights and notes appear here.") }
+                if (marks.isEmpty()) item {
+                    EmptyState(R.drawable.empty_saved_verses, "No saved verses", "Bookmarks, highlights and notes appear here.")
+                }
                 items(marks, key = { it.key }) { mark ->
                     val markVersion = BibleVersion.fromMarkKey(mark.key)
-                    Panel("${mark.reference} (${markVersion.abbreviation})") {
-                        Text(mark.text)
-                        if (mark.note.isNotBlank()) Text(mark.note)
-                        TextButton({
-                            val parts = BibleVersion.referenceKey(mark.key).split(':')
-                            setBibleVersion(markVersion)
-                            code = parts[0]; chapter = parts[1].toInt(); mode = "Read"
-                        }) { ActionLabel("Open chapter", Icons.AutoMirrored.Filled.MenuBook) }
+                    SavedVerse(mark, markVersion) {
+                        val parts = BibleVersion.referenceKey(mark.key).split(':')
+                        setBibleVersion(markVersion)
+                        code = parts[0]; chapter = parts[1].toInt(); mode = "Read"
                     }
                 }
             }
@@ -1051,6 +1102,52 @@ private fun Bible(app: FlourishApp, bibleVersion: BibleVersion, setBibleVersion:
 }
 
 private const val READER_HEADER_ITEMS = 3
+
+@Composable
+private fun SavedVerse(mark: VerseMark, version: BibleVersion, openChapter: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(FlourishTokens.Radius.Medium),
+        colors = CardDefaults.cardColors(
+            containerColor = if (mark.highlight) FlourishTokens.SecondaryTint else FlourishTokens.SurfaceGroup
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = FlourishTokens.Elevation.None)
+    ) {
+        Column(
+            Modifier.padding(FlourishTokens.Spacing.Medium),
+            verticalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.XSmall)
+            ) {
+                Text(
+                    "${mark.reference} (${version.abbreviation})",
+                    Modifier.weight(1f).semantics { heading() },
+                    color = FlourishTokens.Primary,
+                    style = MaterialTheme.typography.titleMedium
+                )
+                if (mark.bookmark) {
+                    Icon(Icons.Filled.Bookmark, contentDescription = "Bookmarked",
+                        tint = FlourishTokens.Secondary, modifier = Modifier.size(FlourishTokens.IconSize.Small))
+                }
+                if (mark.highlight) {
+                    Icon(Icons.Filled.Highlight, contentDescription = "Highlighted",
+                        tint = FlourishTokens.Secondary, modifier = Modifier.size(FlourishTokens.IconSize.Small))
+                }
+                if (mark.note.isNotBlank()) {
+                    Icon(Icons.Filled.EditNote, contentDescription = "Has a private note",
+                        tint = FlourishTokens.Primary, modifier = Modifier.size(FlourishTokens.IconSize.Small))
+                }
+            }
+            Text(mark.text)
+            if (mark.note.isNotBlank()) {
+                Text(mark.note, color = FlourishTokens.TextSecondary, style = MaterialTheme.typography.bodyMedium)
+            }
+            TextButton(openChapter) { ActionLabel("Open chapter", Icons.AutoMirrored.Filled.MenuBook) }
+        }
+    }
+}
 
 @Composable
 private fun VerseOptions(verse: Verse, close: () -> Unit, read: () -> Unit, share: () -> Unit, save: () -> Unit) {
@@ -1252,9 +1349,7 @@ private fun JournalPage(app: FlourishApp, now: Long, run: RunAction, notify: sus
             }
         }
         if (entries.isEmpty()) item {
-            Panel("Start your journal") {
-                Text("Write a prayer, a question or something you want to remember. Add tags such as work, grief or healing to find patterns later.")
-            }
+            EmptyState(R.drawable.empty_journal, "Start your journal", "Write a prayer or a thought. Add tags to find it later.")
         }
         else if (filtered.isEmpty()) item { Text("No entries with this tag.") }
         items(filtered, key = { it.id }) { entry ->
@@ -1340,6 +1435,7 @@ private fun More(
     appearance: Appearance, setAppearance: (Appearance) -> Unit,
     set: (Tradition) -> Unit, run: RunAction, supporter: Member?,
     startOnSupporter: Boolean, startSection: SupporterSection?, onStarted: () -> Unit, onSupporterClosed: () -> Unit,
+    signIn: () -> Unit,
     notify: suspend (String) -> Unit
 ) {
     var plus by rememberSaveable { mutableStateOf(startOnSupporter) }
@@ -1375,6 +1471,7 @@ private fun More(
                 sendShare(context, "Try Flourish for daily prayer and offline Scripture.\n$STORE_LINK")
             }
         }
+        FeedbackSection(app, LocalSignedInMember.current, run, notify, signIn)
         Text(
             "Flourish is not a substitute for professional counseling, therapy or local pastoral care.",
             color = FlourishTokens.TextSecondary,
@@ -1383,7 +1480,7 @@ private fun More(
     }
 }
 
-private fun passageReference(verses: List<Verse>): String {
+internal fun passageReference(verses: List<Verse>): String {
     val first = verses.first()
     val last = verses.last()
     return if (first == last) first.reference else "${first.name} ${first.chapter}:${first.first}-${last.last}"
@@ -1394,6 +1491,6 @@ private fun share(context: android.content.Context, verses: List<Verse>, note: S
     sendShare(context, "${passageReference(verses)} (${verses.first().version.abbreviation})\n${verses.joinToString(" ") { it.text }}$addition\n\n$STORE_LINK")
 }
 
-private fun sendShare(context: android.content.Context, message: String) {
+internal fun sendShare(context: android.content.Context, message: String) {
     context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, message), null))
 }

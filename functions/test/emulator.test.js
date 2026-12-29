@@ -79,6 +79,20 @@ test('community access, idempotency, moderation and location consent on the emul
     assert.ok(uploaded.plusUntil > Date.now());
     assert.equal((await invoke('profile', {...ownerProfile, photo: 'keep'}, owner.token)).photo, jpeg);
     assert.equal((await invoke('profile', ownerProfile, owner.token)).photo, '');
+    assert.equal((await invoke('profile', ownerProfile, owner.token)).owner, true);
+    assert.equal((await call('feedback', {kind: 'send', text: 'short'}, alice.token)).error.status, 'INVALID_ARGUMENT');
+    assert.equal((await call('feedback', {kind: 'send', text: 'The prayer wall is lovely.'})).error.status, 'UNAUTHENTICATED');
+    await invoke('feedback', {kind: 'send', text: 'The prayer wall is lovely.'}, alice.token);
+    assert.equal((await call('feedback', {kind: 'inbox'}, alice.token)).error.status, 'PERMISSION_DENIED');
+    const inbox = (await invoke('feedback', {kind: 'inbox'}, owner.token)).feedback;
+    const item = inbox.find(row => row.text === 'The prayer wall is lovely.');
+    assert.equal(item.name, 'Alice R.');
+    assert.equal((await call('feedback', {kind: 'reply', id: item.id, reply: 'Thank you!'}, alice.token)).error.status, 'PERMISSION_DENIED');
+    await invoke('feedback', {kind: 'reply', id: item.id, reply: 'Thank you!'}, owner.token);
+    assert.equal((await call('feedback', {kind: 'reply', id: item.id, reply: 'Again'}, owner.token)).error.status, 'FAILED_PRECONDITION');
+    const replies = (await invoke('snapshot', {}, alice.token)).notices.filter(row => row.id.startsWith('feedback-'));
+    assert.equal(replies.length, 1);
+    assert.match(replies[0].message, /Thank you!/);
   }
 
   assert.deepEqual(await invoke('moderatorApplicationStatus', {}, applicant.token),
@@ -180,7 +194,92 @@ test('community access, idempotency, moderation and location consent on the emul
   const [match] = (await invoke('snapshot', {}, alice.token)).mentorship;
   assert.equal(match.status, 'Matched with Jamie R.');
   assert.equal(match.booking, 'https://example.test/booking');
+
+  const reported = randomUUID();
+  await invoke('submit', {id: reported, kind: 'post', text: 'Please pray for my job.'}, alice.token);
+  await invoke('moderationAction', {kind: 'publish', id: reported}, mod.token);
+  await invoke('submit', {id: randomUUID(), kind: 'report', target: reported, text: 'Not appropriate.'}, bob.token);
+  assert.equal((await call('submit', {id: randomUUID(), kind: 'delete', target: reported}, bob.token)).error.status, 'PERMISSION_DENIED');
+  assert.equal((await call('moderationAction', {kind: 'delete', id: reported}, bob.token)).error.status, 'PERMISSION_DENIED');
+  await invoke('moderationAction', {kind: 'delete', id: reported}, mod.token);
+  assert.equal((await db.collection('posts').doc(reported).get()).exists, false);
+  assert.equal((await invoke('moderation', {}, mod.token)).reports.some(row => row.post === reported), false);
+  const [notice] = (await invoke('snapshot', {}, bob.token)).notices;
+  assert.match(notice.message, /moderator removed a post you reported/);
+  assert.deepEqual((await invoke('snapshot', {}, alice.token)).notices, []);
+  await invoke('moderationAction', {kind: 'delete', id: reported}, mod.token);
+  assert.equal((await invoke('snapshot', {}, bob.token)).notices.length, 1);
+
+  const ownPost = randomUUID();
+  await invoke('submit', {id: ownPost, kind: 'post', text: 'Please pray for my health.'}, alice.token);
+  await invoke('moderationAction', {kind: 'publish', id: ownPost}, mod.token);
+  await invoke('submit', {id: randomUUID(), kind: 'pray', target: ownPost}, bob.token);
+  const removal = {id: randomUUID(), kind: 'delete', target: ownPost};
+  assert.equal((await invoke('submit', removal, alice.token)).status, 'Deleted');
+  assert.equal((await invoke('submit', removal, alice.token)).status, 'Deleted');
+  assert.equal((await db.collection('posts').doc(ownPost).get()).exists, false);
+  assert.equal((await db.collection('posts').doc(ownPost).collection('prayers').get()).empty, true);
+  assert.equal((await invoke('submit', {...removal, id: randomUUID()}, alice.token)).status, 'Deleted');
+  assert.equal((await invoke('snapshot', {}, bob.token)).posts.some(p => p.id === ownPost), false);
+
+  const testimony = randomUUID();
+  await invoke('submit', {id: testimony, kind: 'testimony', text: 'God healed my family.'}, alice.token);
+  assert.equal((await invoke('snapshot', {}, bob.token)).posts.some(p => p.id === testimony), false);
+  assert.equal((await call('submit', {id: randomUUID(), kind: 'like', target: testimony}, bob.token)).error.status, 'NOT_FOUND');
+  await invoke('moderationAction', {kind: 'publish', id: testimony}, mod.token);
+  const like = {id: randomUUID(), kind: 'like', target: testimony};
+  assert.equal((await invoke('submit', like, bob.token)).status, 'Liked');
+  await invoke('submit', like, bob.token);
+  assert.equal((await call('submit', {id: randomUUID(), kind: 'like', target: testimony}, alice.token)).error.status, 'FAILED_PRECONDITION');
+  assert.equal((await call('submit', {id: randomUUID(), kind: 'pray', target: testimony}, bob.token)).error.status, 'INVALID_ARGUMENT');
+  assert.equal((await call('submit', {id: randomUUID(), kind: 'like', target: id}, bob.token)).error.status, 'INVALID_ARGUMENT');
+  const liked = await invoke('snapshot', {}, bob.token);
+  const shown = liked.posts.find(p => p.id === testimony);
+  assert.deepEqual([shown.kind, shown.likeCount, shown.commentCount, shown.prayerCount], ['testimony', 1, 0, 0]);
+  assert.deepEqual(liked.liked, [{id: testimony}]);
+  assert.equal(liked.posts.find(p => p.id === id).kind, 'prayer');
+  assert.equal((await invoke('prayerPeople', {posts: [testimony]}, alice.token)).posts.length, 0);
+  assert.equal((await invoke('submit', {id: randomUUID(), kind: 'unlike', target: testimony}, bob.token)).status, 'Like removed');
+  assert.equal((await invoke('snapshot', {}, alice.token)).posts.find(p => p.id === testimony).likeCount, 0);
+  await invoke('submit', {id: randomUUID(), kind: 'like', target: testimony}, bob.token);
+
+  assert.equal((await call('testimonyComment', {post: testimony, kind: 'comment', text: 'Amen!'}, bob.token)).error.status, 'PERMISSION_DENIED');
+  assert.equal((await call('testimonyComments', {post: testimony}, bob.token)).error.status, 'PERMISSION_DENIED');
+  await db.collection('plus').doc(bob.uid).set({expires: subscribed, checkUntil: subscribed});
+  const words = {post: testimony, kind: 'comment', text: 'Amen, thank you for sharing.'};
+  await invoke('testimonyComment', words, bob.token);
+  assert.equal((await call('testimonyComment', {...words, text: 'One more thought.'}, bob.token)).error.status, 'ALREADY_EXISTS');
+  assert.equal((await call('testimonyComment', words, alice.token)).error.status, 'FAILED_PRECONDITION');
+  const [comment] = (await invoke('testimonyComments', {post: testimony}, bob.token)).comments;
+  assert.deepEqual([comment.name, comment.text, comment.mine, comment.reply], ['Robert M.', words.text, true, '']);
+  const [seen] = (await invoke('testimonyComments', {post: testimony}, alice.token)).comments;
+  assert.deepEqual([seen.id, seen.mine], [comment.id, false]);
+  assert.equal((await invoke('snapshot', {}, alice.token)).posts.find(p => p.id === testimony).commentCount, 1);
+  const reply = {post: testimony, kind: 'reply', comment: comment.id, text: 'Thank you, friend.'};
+  assert.equal((await call('testimonyComment', reply, bob.token)).error.status, 'PERMISSION_DENIED');
+  assert.equal((await call('testimonyComment', {...reply, comment: 'abc'}, alice.token)).error.status, 'INVALID_ARGUMENT');
+  await invoke('testimonyComment', reply, alice.token);
+  assert.equal((await call('testimonyComment', {...reply, text: 'And again.'}, alice.token)).error.status, 'ALREADY_EXISTS');
+  assert.equal((await invoke('testimonyComments', {post: testimony}, bob.token)).comments[0].reply, reply.text);
+  const complaint = {post: testimony, kind: 'report', comment: comment.id, text: 'Not kind.'};
+  assert.equal((await call('testimonyComment', complaint, bob.token)).error.status, 'FAILED_PRECONDITION');
+  await invoke('testimonyComment', complaint, alice.token);
+  assert.equal((await invoke('moderation', {}, mod.token)).reports
+    .some(row => row.comment === comment.id && row.text === words.text), true);
+  assert.equal((await call('moderationAction', {kind: 'deleteComment', id: testimony, comment: comment.id}, alice.token)).error.status, 'PERMISSION_DENIED');
+  await invoke('moderationAction', {kind: 'deleteComment', id: testimony, comment: comment.id}, mod.token);
+  await invoke('moderationAction', {kind: 'deleteComment', id: testimony, comment: comment.id}, mod.token);
+  assert.deepEqual((await invoke('testimonyComments', {post: testimony}, alice.token)).comments, []);
+  assert.equal((await invoke('snapshot', {}, alice.token)).posts.find(p => p.id === testimony).commentCount, 0);
+  assert.equal((await invoke('moderation', {}, mod.token)).reports.some(row => row.comment === comment.id), false);
+  await invoke('testimonyComment', words, bob.token);
+
   await invoke('deleteAccount', {}, bob.token);
+  const afterBob = (await db.collection('posts').doc(testimony).get()).data();
+  assert.deepEqual([afterBob.likeCount, afterBob.commentCount], [0, 0]);
+  assert.equal((await db.collection('posts').doc(testimony).collection('comments').get()).empty, true);
+  assert.equal((await db.collection('posts').doc(testimony).collection('likes').get()).empty, true);
+  assert.equal((await db.collection('notices').where('reporter', '==', bob.uid).get()).empty, true);
   assert.deepEqual((await invoke('prayerReceipts', {post: id}, alice.token)).receipts, []);
   assert.equal((await call('profile', {alias: 'Robert M.', city: '', country: ''}, bob.token)).error.status, 'UNAUTHENTICATED');
   await invoke('deleteAccount', {}, alice.token);

@@ -29,6 +29,18 @@ class ContentTest {
         assertEquals(0, Content.streak(setOf(today.minusDays(2)), today))
     }
 
+    @Test fun `journey days open one per calendar day and missed days stay open`() {
+        val today = LocalDate.of(2026, 3, 10)
+        val none = List(7) { false }
+        assertEquals(1, Content.unlockedDays(null, today, none))
+        assertEquals(1, Content.unlockedDays(today, today, none))
+        assertEquals(4, Content.unlockedDays(today.minusDays(3), today, none))
+        assertEquals(7, Content.unlockedDays(today.minusDays(30), today, none))
+        assertEquals(1, Content.unlockedDays(today.plusDays(2), today, none))
+        assertEquals(4, Content.unlockedDays(null, today, List(7) { it < 3 }))
+        assertEquals(2, Content.unlockedDays(today, today, List(7) { it < 2 }))
+    }
+
     @Test fun `suggestions follow tags and unanswered prayer text only`() {
         val entries = listOf(
             Journal("1", "Feeling anxious about tomorrow", "worry", false, 3),
@@ -57,6 +69,15 @@ class ContentTest {
         val window = (0L..13L).map { Content.devotional(start.plusDays(it)) }
         assertEquals(14, window.toSet().size)
         assertEquals(window.first(), Content.devotional(start.plusDays(14)))
+    }
+
+    @Test fun `verse backgrounds cycle through three images on consecutive days for every moment`() {
+        val start = LocalDate.of(2026, 12, 6)
+        listOf("Morning", "Afternoon", "Bedtime").forEach { moment ->
+            val images = (0L..5L).map { VerseHeroes.forMoment(moment, start.plusDays(it)).image }
+            assertEquals(3, images.take(3).toSet().size)
+            assertEquals(images.take(3), images.drop(3))
+        }
     }
 
     @Test fun `explicit topic leads and text matches only whole words`() {

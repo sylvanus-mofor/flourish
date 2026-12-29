@@ -26,6 +26,7 @@ import java.util.concurrent.TimeUnit
 class Community(private val context: Context, private val db: FlourishDatabase) {
     private val synchronization = Mutex()
     @Volatile private var refreshedAt = 0L
+    private val commentsFetchedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val store get() = db.store()
     val enabled get() = FirebaseApp.getApps(context).isNotEmpty()
     val auth get() = if (enabled) FirebaseAuth.getInstance() else null
@@ -146,12 +147,13 @@ class Community(private val context: Context, private val db: FlourishDatabase) 
         return status
     }
 
-    suspend fun post(text: String) {
+    suspend fun post(text: String, testimony: Boolean = false) {
         val owner = activeUser()
         val member = store.currentMember(owner) ?: error("Set your community name while connected first.")
-        val action = action(owner, "post", text = text)
+        val action = action(owner, if (testimony) "testimony" else "post", text = text)
         db.withTransaction {
-            store.save(WallPost(owner, action.id, member.alias, text, action.created, "Queued", true))
+            store.save(WallPost(owner, action.id, member.alias, text, action.created, "Queued", true,
+                kind = if (testimony) "testimony" else "prayer"))
             store.enqueue(action)
         }
         schedule(owner)
@@ -181,10 +183,161 @@ class Community(private val context: Context, private val db: FlourishDatabase) 
         if (queued) schedule(owner)
     }
 
+    suspend fun like(post: String) {
+        val owner = activeUser()
+        val queued = db.withTransaction {
+            if (store.hasLiked(owner, post)) return@withTransaction false
+            store.save(Liked(owner, post))
+            store.adjustLikes(owner, post, 1)
+            store.enqueue(action(owner, "like", post))
+            true
+        }
+        if (queued) schedule(owner)
+    }
+
+    suspend fun unlike(post: String) {
+        val owner = activeUser()
+        val queued = db.withTransaction {
+            if (!store.hasLiked(owner, post)) return@withTransaction false
+            store.unlike(owner, post)
+            store.adjustLikes(owner, post, -1)
+            store.enqueue(action(owner, "unlike", post))
+            true
+        }
+        if (queued) schedule(owner)
+    }
+
+    suspend fun refreshComments(post: String, force: Boolean = false) {
+        val owner = activeUser()
+        val key = "$owner:$post"
+        if (!force && System.currentTimeMillis() - (commentsFetchedAt[key] ?: 0L) < COMMENTS_STALE_MS) return
+        val rows = try {
+            call("testimonyComments", mapOf("post" to post)).rows("comments")
+        } catch (e: CommunityException) {
+            // Without access the saved copy must not stay readable.
+            if (e.code == FirebaseFunctionsException.Code.PERMISSION_DENIED || e.code == FirebaseFunctionsException.Code.NOT_FOUND) {
+                store.clearComments(owner, post)
+            }
+            throw e
+        }
+        check(uid == owner) { "Account changed during refresh." }
+        db.withTransaction {
+            store.clearComments(owner, post)
+            store.saveComments(rows.map {
+                CommentCache(owner, post, it.string("id"), it.string("name"), it.optString("photo"), it.string("text"),
+                    it.number("created"), it.optString("reply"), it.optNumber("repliedAt"), it["mine"] == true)
+            })
+        }
+        commentsFetchedAt[key] = System.currentTimeMillis()
+    }
+
+    // Comments and replies join the outbox, so they show as sending at once and go out when the connection returns.
+    suspend fun comment(post: String, text: String) {
+        val owner = activeUser()
+        check((store.currentMember(owner)?.plusUntil ?: 0) > System.currentTimeMillis()) { "Commenting is part of Flourish Supporter." }
+        val queued = db.withTransaction {
+            if (store.hasQueued(owner, "comment", post)) return@withTransaction false
+            store.enqueue(action(owner, "comment", post, text))
+            true
+        }
+        if (queued) schedule(owner, periodic = false)
+    }
+
+    suspend fun reply(post: String, comment: String, text: String) {
+        val owner = activeUser()
+        val target = "$post/$comment"
+        val queued = db.withTransaction {
+            if (store.hasQueued(owner, "reply", target)) return@withTransaction false
+            store.enqueue(action(owner, "reply", target, text))
+            true
+        }
+        if (queued) schedule(owner, periodic = false)
+    }
+
+    // A repeated send means an earlier attempt already reached the server, so it counts as delivered.
+    private suspend fun sendComment(action: Outbox) {
+        val (post, comment) = action.target.split("/").let { it[0] to it.getOrNull(1) }
+        val data = mutableMapOf<String, Any?>("post" to post, "kind" to action.kind, "text" to action.body)
+        if (comment != null) data["comment"] = comment
+        try {
+            call("testimonyComment", data)
+        } catch (e: CommunityException) {
+            if (e.code != FirebaseFunctionsException.Code.ALREADY_EXISTS) throw e
+        }
+    }
+
+    private suspend fun commentSent(owner: String, action: Outbox) {
+        val post = action.target.substringBefore("/")
+        if (action.kind == "comment") {
+            val member = store.currentMember(owner)
+            store.saveComment(CommentCache(owner, post, sha256("$post:$owner"), member?.alias.orEmpty(), member?.photo.orEmpty(),
+                action.body, action.created, "", 0, true))
+            store.adjustComments(owner, post, 1)
+        } else {
+            store.setReply(owner, post, action.target.substringAfter("/"), action.body, System.currentTimeMillis())
+        }
+        commentsFetchedAt.remove("$owner:$post")
+    }
+
+    suspend fun reportComment(post: String, comment: String, reason: String) {
+        activeUser()
+        call("testimonyComment", mapOf("post" to post, "kind" to "report", "comment" to comment, "text" to reason))
+    }
+
     suspend fun report(post: String, reason: String) {
         val owner = activeUser()
         store.enqueue(action(owner, "report", post, reason))
         schedule(owner)
+    }
+
+    // The post leaves the wall at once and the server removal is queued so it also works offline.
+    suspend fun deletePost(post: String) {
+        val owner = activeUser()
+        db.withTransaction {
+            store.deletePost(owner, post)
+            store.clearOrphanReceipts(owner)
+            store.clearOrphanPreviews(owner)
+            store.clearOrphanComments(owner)
+            store.enqueue(action(owner, "delete", post))
+        }
+        schedule(owner, periodic = false)
+    }
+
+    suspend fun moderatorDelete(post: String) {
+        val owner = activeUser()
+        call("moderationAction", mapOf("kind" to "delete", "id" to post))
+        check(uid == owner) { "Account changed while deleting." }
+        db.withTransaction {
+            store.deletePost(owner, post)
+            store.clearOrphanReceipts(owner)
+            store.clearOrphanPreviews(owner)
+            store.clearOrphanComments(owner)
+        }
+    }
+
+    suspend fun dismissNotice(id: String) = store.dismissNotice(activeUser(), id)
+
+    suspend fun sendFeedback(text: String) {
+        activeUser()
+        try {
+            call("feedback", mapOf("kind" to "send", "text" to text))
+        } catch (e: CommunityException) {
+            // Feedback is not queued, so the generic "saved on this device" offline message would be wrong here.
+            val offline = e.code == FirebaseFunctionsException.Code.UNAVAILABLE || e.code == FirebaseFunctionsException.Code.DEADLINE_EXCEEDED
+            if (offline) throw CommunityException(e.code, "No connection right now. Your feedback was not sent, so try again when you are back online.", e)
+            throw e
+        }
+    }
+
+    suspend fun feedbackInbox(): List<Map<*, *>> {
+        activeUser()
+        return call("feedback", mapOf("kind" to "inbox")).rows("feedback")
+    }
+
+    // A null reply closes the item without answering.
+    suspend fun answerFeedback(id: String, reply: String?) {
+        activeUser()
+        call("feedback", mapOf("kind" to if (reply == null) "close" else "reply", "id" to id, "reply" to reply))
     }
 
     suspend fun mentor(text: String) {
@@ -260,6 +413,9 @@ class Community(private val context: Context, private val db: FlourishDatabase) 
             store.clearPreviews(owner)
             store.deleteOutbox(owner)
             store.deletePrayed(owner)
+            store.deleteLiked(owner)
+            store.deleteComments(owner)
+            store.deleteNotices(owner)
         }
         val prefs = context.getSharedPreferences("plans", 0)
         prefs.edit().apply { prefs.all.keys.filter { it.startsWith("$owner:") }.forEach { remove(it) } }.apply()
@@ -275,20 +431,37 @@ class Community(private val context: Context, private val db: FlourishDatabase) 
             store.save(response.rows("posts").map {
                 WallPost(owner, it.string("id"), it.string("author"), it.string("text"),
                     it.number("created"), it.string("status"), it["mine"] == true,
-                    it.number("prayerCount").toInt(), it.optString("authorPhoto"))
+                    it.number("prayerCount").toInt(), it.optString("authorPhoto"), it.optString("kind").ifBlank { "prayer" },
+                    it.optNumber("likeCount").toInt(), it.optNumber("commentCount").toInt())
             })
             store.clearMentorship(owner)
             store.saveMentorship(response.rows("mentorship").map {
                 MentorRequest(owner, it.string("id"), it.string("text"), it.string("status"), it.number("created"), it.string("booking"))
             })
-            // The server list does not yet include prayers and undos still waiting in the outbox, so replay them in order.
+            // The server list does not yet include prayers, likes, undos and deletions still waiting in the outbox, so replay them in order.
             val prayed = response.rows("prayed").map { it.string("id") }.toMutableSet()
+            // Older servers send no likes.
+            val liked = (response["liked"] as? List<*>).orEmpty().mapNotNull { it as? Map<*, *> }.map { it.string("id") }.toMutableSet()
             store.waiting(owner).forEach { action ->
                 if (action.kind == "pray" && prayed.add(action.target)) store.adjustPrayers(owner, action.target, 1)
                 if (action.kind == "unpray" && prayed.remove(action.target)) store.adjustPrayers(owner, action.target, -1)
+                if (action.kind == "like" && liked.add(action.target)) store.adjustLikes(owner, action.target, 1)
+                if (action.kind == "unlike" && liked.remove(action.target)) store.adjustLikes(owner, action.target, -1)
+                if (action.kind == "delete") store.deletePost(owner, action.target)
             }
             store.deletePrayed(owner)
             prayed.forEach { store.save(Prayed(owner, it)) }
+            store.deleteLiked(owner)
+            liked.forEach { store.save(Liked(owner, it)) }
+            store.clearOrphanReceipts(owner)
+            store.clearOrphanPreviews(owner)
+            store.clearOrphanComments(owner)
+            // Older servers send no notices.
+            val notices = (response["notices"] as? List<*>).orEmpty().mapNotNull { it as? Map<*, *> }.map {
+                Notice(owner, it.string("id"), it.string("message"), it.number("created"))
+            }
+            store.saveNotices(notices)
+            store.pruneNotices(owner, notices.map { it.id })
         }
         if ((store.currentMember(owner)?.plusUntil ?: 0) > System.currentTimeMillis()) refreshPreviews(owner)
         refreshedAt = System.currentTimeMillis()
@@ -319,14 +492,17 @@ class Community(private val context: Context, private val db: FlourishDatabase) 
         for (action in store.waiting(owner)) {
             if (uid != owner) return@withLock
             val status = try {
-                call("submit", mapOf(
+                if (action.kind == "comment" || action.kind == "reply") {
+                    sendComment(action)
+                    "Sent"
+                } else call("submit", mapOf(
                     "id" to action.id, "kind" to action.kind, "target" to action.target, "text" to action.body
                 )).string("status")
             } catch (e: CommunityException) {
                 if (e.code !in permanentErrors) throw e
                 db.withTransaction {
                     when (action.kind) {
-                        "post" -> store.postStatus(owner, action.id, "Not sent")
+                        "post", "testimony" -> store.postStatus(owner, action.id, "Not sent")
                         "mentor" -> store.mentorStatus(owner, action.id, "Not sent")
                         "pray" -> if (store.hasPrayed(owner, action.target)) {
                             store.unpray(owner, action.target)
@@ -336,6 +512,14 @@ class Community(private val context: Context, private val db: FlourishDatabase) 
                             store.save(Prayed(owner, action.target))
                             store.adjustPrayers(owner, action.target, 1)
                         }
+                        "like" -> if (store.hasLiked(owner, action.target)) {
+                            store.unlike(owner, action.target)
+                            store.adjustLikes(owner, action.target, -1)
+                        }
+                        "unlike" -> if (!store.hasLiked(owner, action.target)) {
+                            store.save(Liked(owner, action.target))
+                            store.adjustLikes(owner, action.target, 1)
+                        }
                     }
                     store.error(action.id, e.message ?: "The server rejected this action.")
                 }
@@ -343,8 +527,9 @@ class Community(private val context: Context, private val db: FlourishDatabase) 
             }
             db.withTransaction {
                 when (action.kind) {
-                    "post" -> store.postStatus(owner, action.id, status)
+                    "post", "testimony" -> store.postStatus(owner, action.id, status)
                     "mentor" -> store.mentorStatus(owner, action.id, status)
+                    "comment", "reply" -> commentSent(owner, action)
                 }
                 store.finish(action.id)
             }
@@ -372,7 +557,7 @@ class Community(private val context: Context, private val db: FlourishDatabase) 
 
     private fun Map<*, *>.member(owner: String) =
         Member(owner, string("alias"), string("city"), string("country"), number("plusUntil"), get("moderator") == true,
-            optString("photo"))
+            optString("photo"), get("owner") == true)
 
     companion object {
         private val network = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
@@ -380,6 +565,7 @@ class Community(private val context: Context, private val db: FlourishDatabase) 
         const val PHOTO_ACCOUNT = "account"
         const val PHOTO_KEEP = "keep"
         private const val STALE_AFTER_MS = 5 * 60_000L
+        private const val COMMENTS_STALE_MS = 2 * 60_000L
         private val permanentErrors = setOf(FirebaseFunctionsException.Code.INVALID_ARGUMENT,
             FirebaseFunctionsException.Code.PERMISSION_DENIED, FirebaseFunctionsException.Code.FAILED_PRECONDITION,
             FirebaseFunctionsException.Code.NOT_FOUND)
@@ -402,6 +588,7 @@ internal fun Map<*, *>.rows(key: String): List<Map<*, *>> =
 internal fun Map<*, *>.string(key: String): String = get(key) as? String ?: error("Missing $key.")
 internal fun Map<*, *>.optString(key: String): String = get(key) as? String ?: ""
 internal fun Map<*, *>.number(key: String): Long = (get(key) as? Number)?.toLong() ?: error("Missing $key.")
+internal fun Map<*, *>.optNumber(key: String): Long = (get(key) as? Number)?.toLong() ?: 0L
 
 private fun JSONObject.toMap(): Map<String, Any?> = keys().asSequence().associateWith { unwrapJson(get(it)) }
 private fun unwrapJson(value: Any?): Any? = when (value) {

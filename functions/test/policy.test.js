@@ -1,6 +1,14 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const {entitlement, oneTimeEntitlement, sponsoredGrant, profile, photoUrl, photoChoice, stableHash} = require('../policy');
+const {entitlement, oneTimeEntitlement, sponsoredGrant, profile, photoUrl, photoChoice, stableHash, commentId} = require('../policy');
+
+test('comment ids are the 64 character hash of a commenter', () => {
+  const id = stableHash('post:user');
+  assert.equal(commentId(id), id);
+  for (const value of [undefined, 'user', id.toUpperCase(), `${id}0`, id.slice(1)]) {
+    assert.throws(() => commentId(value), {code: 'invalid-argument'});
+  }
+});
 
 test('profile photo choices accept only small JPEG uploads', () => {
   const jpeg = `data:image/jpeg;base64,${Buffer.from([0xFF, 0xD8, 0xFF, 0xE0, 0, 1]).toString('base64')}`;

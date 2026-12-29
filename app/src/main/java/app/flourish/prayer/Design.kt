@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -61,6 +62,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -93,6 +95,7 @@ internal object FlourishTokens {
     val SurfaceGroup: Color @Composable get() = LocalFlourishPalette.current.surfaceGroup
     val DividerLine: Color @Composable get() = LocalFlourishPalette.current.dividerLine
     val BorderInput: Color @Composable get() = LocalFlourishPalette.current.borderInput
+    val BorderButton: Color @Composable get() = LocalFlourishPalette.current.borderButton
     val TextSecondary: Color @Composable get() = LocalFlourishPalette.current.textSecondary
     val TextPrimary: Color @Composable get() = LocalFlourishPalette.current.textPrimary
     val Primary: Color @Composable get() = LocalFlourishPalette.current.primary
@@ -125,6 +128,10 @@ internal object FlourishTokens {
         val Small = 16.dp
         val Medium = 24.dp
         val Large = 32.dp
+    }
+
+    object Illustration {
+        val Medium = 128.dp
     }
 
     object TopBar {
@@ -184,6 +191,7 @@ internal data class FlourishPalette(
     val surfaceGroup: Color,
     val dividerLine: Color,
     val borderInput: Color,
+    val borderButton: Color,
     val textSecondary: Color,
     val textPrimary: Color,
     val primary: Color,
@@ -202,6 +210,7 @@ internal data class FlourishPalette(
             surfaceGroup = Color.White,
             dividerLine = Color.Black.copy(alpha = 0.08f),
             borderInput = Color(0xFF798293),
+            borderButton = Color(0xFFD5D9E0),
             textSecondary = Color(0xFF434B58),
             textPrimary = Color(0xFF171B22),
             primary = Color(0xFF3B4A8A),
@@ -219,6 +228,7 @@ internal data class FlourishPalette(
             surfaceGroup = Color(0xFF18181B),
             dividerLine = Color.White.copy(alpha = 0.08f),
             borderInput = Color(0xFF798293),
+            borderButton = Color(0xFF2E3440),
             textSecondary = Color(0xFFA7AFBD),
             textPrimary = Color(0xFFF4F5F7),
             primary = Color(0xFFBEC9E6),
@@ -296,7 +306,7 @@ internal fun PressOutlinedButton(
             disabledContainerColor = FlourishTokens.SurfacePage,
             disabledContentColor = FlourishTokens.TextSecondary
         ),
-        border = if (keepBorder) BorderStroke(1.dp, FlourishTokens.BorderInput) else null,
+        border = BorderStroke(1.dp, if (keepBorder) FlourishTokens.BorderInput else FlourishTokens.BorderButton),
         interactionSource = interaction,
         content = content
     )
@@ -337,10 +347,14 @@ internal fun PressFilterChip(selected: Boolean, onClick: () -> Unit, modifier: M
             selectedContainerColor = FlourishTokens.PrimaryTint,
             selectedLabelColor = FlourishTokens.Primary
         ),
-        border = if (selected) BorderStroke(1.dp, FlourishTokens.Primary) else null,
+        border = BorderStroke(1.dp, if (selected) FlourishTokens.Primary else FlourishTokens.BorderButton),
         interactionSource = interaction
     )
 }
+
+@Composable
+internal fun Modifier.buttonBorder(shape: Shape = RoundedCornerShape(FlourishTokens.Radius.Small)): Modifier =
+    border(1.dp, FlourishTokens.BorderButton, shape)
 
 @Composable
 internal fun HairlineDivider(startInset: Dp = 0.dp) {

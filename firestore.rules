@@ -4,6 +4,7 @@
 // posts/{uuid}: immutable owner, author, text and timestamp plus moderation status and prayerCount
 // posts/{uuid}/prayers/{uid}: one prayer per member
 // reports/{post_uid}: owner, post, reason, timestamp and resolution state
+// notices/{post_uid}: reporter, message, timestamp and TTL expireAt for reports closed by a moderator deletion
 // mentorship/{uuid}: owner, text, status, timestamp and optional mentor ID
 // mentors/{uid}: approved public alias and verification status
 // plus/{uid}: protected purchase or sponsored access state

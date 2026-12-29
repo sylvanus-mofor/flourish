@@ -24,6 +24,7 @@ ALIASES = dict(pair.split(":") for pair in
 VERSIONS = {
     "web": ("eng-web_vpl.txt", "web-v1.db"),
     "kjv": ("eng-kjv_vpl.txt", "kjv-v1.db"),
+    "bsb": ("engbsb_vpl.txt", "bsb-v1.db"),
 }
 
 

@@ -5,7 +5,7 @@ const {onCall, HttpsError} = require('firebase-functions/v2/https');
 const {logger} = require('firebase-functions');
 const {GoogleAuth} = require('google-auth-library');
 const {
-  text, postId, profile, photoUrl, photoChoice, entitlement, oneTimeEntitlement, sponsoredGrant,
+  text, postId, commentId, profile, photoUrl, photoChoice, entitlement, oneTimeEntitlement, sponsoredGrant,
   stableHash, packageName, product, sponsorProduct, supportProduct, sponsoredClaimCooldownMs
 } = require('./policy');
 
@@ -18,9 +18,15 @@ const plusRef = uid => db.collection('plus').doc(uid);
 const deletionRef = uid => db.collection('deletions').doc(uid);
 const moderatorApplicationRef = uid => db.collection('moderatorApplications').doc(uid);
 const postRef = id => db.collection('posts').doc(postId(id));
+// One comment per member and testimony: the id comes from the member, so a second comment hits the same document.
+const commentRef = (post, uid) => post.collection('comments').doc(stableHash(`${post.id}:${uid}`));
 const sponsoredPoolRef = () => db.collection('sponsoredPool').doc('summary');
 const sponsoredClaimRef = uid => db.collection('sponsoredClaims').doc(uid);
+const noticeRef = (post, reporter) => db.collection('notices').doc(`${post}_${reporter}`);
 const moderatorReapplicationCooldown = 30 * 24 * 60 * 60 * 1000;
+const noticeLifetimeMs = 30 * 24 * 60 * 60 * 1000;
+const feedbackLifetimeMs = 180 * 24 * 60 * 60 * 1000;
+const feedbackDailyLimit = 5;
 const options = {region: 'us-central1', maxInstances: 12};
 
 function verified(request) {
@@ -38,7 +44,7 @@ function moderate(request) {
 
 function memberView(data, plus, request) {
   return {...data, plusUntil: Math.min(plus?.expires ?? 0, plus?.checkUntil ?? 0),
-    moderator: request.auth.token.moderator === true};
+    moderator: request.auth.token.moderator === true, owner: isOwner(request)};
 }
 
 async function readPlay(token, uid) {
@@ -145,6 +151,43 @@ async function requireSupporter(request, message = 'Flourish Supporter is requir
   }
 }
 
+// Permanently removes a post with its prayers and closes its open reports.
+// A moderator removal also leaves one notice per reporter. The ids are deterministic, so retries never duplicate them.
+async function deletePost(ref, notifyReporters) {
+  const reports = await db.collection('reports').where('post', '==', ref.id).get();
+  await db.recursiveDelete(ref);
+  const open = reports.docs.filter(report => report.get('resolved') !== true);
+  if (!open.length) return;
+  const now = Date.now();
+  const writer = db.bulkWriter();
+  const writes = open.map(report => writer.update(report.ref, {resolved: true}));
+  if (notifyReporters) {
+    for (const reporter of new Set(open.map(report => report.get('owner')))) {
+      writes.push(writer.set(noticeRef(ref.id, reporter), {
+        reporter,
+        message: 'A moderator removed a post you reported. Thank you for helping keep the prayer wall safe.',
+        created: now,
+        expireAt: new Date(now + noticeLifetimeMs)
+      }));
+    }
+  }
+  await Promise.all([writer.close(), ...writes]);
+}
+
+// A moderator removal also resolves the open reports about that comment.
+async function deleteComment(post, comment) {
+  const ref = post.collection('comments').doc(comment);
+  await db.runTransaction(async transaction => {
+    const [record, existing] = await Promise.all([transaction.get(post), transaction.get(ref)]);
+    if (!existing.exists) return;
+    transaction.delete(ref);
+    if (record.exists) transaction.update(post, {commentCount: FieldValue.increment(-1)});
+  });
+  const reports = await db.collection('reports').where('post', '==', post.id).get();
+  await Promise.all(reports.docs.filter(report => report.get('comment') === comment && report.get('resolved') !== true)
+    .map(report => report.ref.update({resolved: true})));
+}
+
 async function membersById(ids) {
   const unique = [...new Set(ids)];
   const rows = unique.length ? await db.getAll(...unique.map(memberRef)) : [];
@@ -183,25 +226,33 @@ exports.profile = onCall(options, async request => {
 
 exports.snapshot = onCall(options, async request => {
   const uid = verified(request);
-  const [member, plus, visible, own, mentorship, prayed] = await Promise.all([
+  const [member, plus, visible, testimonies, own, mentorship, prayed, liked, notices] = await Promise.all([
     memberRef(uid).get(), currentPlus(uid, request),
     db.collection('posts').where('status', '==', 'Published').orderBy('created', 'desc').limit(60).get(),
+    db.collection('posts').where('status', '==', 'Published').where('kind', '==', 'testimony')
+      .orderBy('created', 'desc').limit(40).get(),
     db.collection('posts').where('owner', '==', uid).orderBy('created', 'desc').limit(60).get(),
     db.collection('mentorship').where('owner', '==', uid).orderBy('created', 'desc').limit(30).get(),
-    db.collection('actions').doc(uid).collection('prayed').orderBy('created', 'desc').limit(100).get()
+    db.collection('actions').doc(uid).collection('prayed').orderBy('created', 'desc').limit(100).get(),
+    db.collection('actions').doc(uid).collection('liked').orderBy('created', 'desc').limit(100).get(),
+    db.collection('notices').where('reporter', '==', uid).orderBy('created', 'desc').limit(20).get()
   ]);
-  const rows = [...new Map([...visible.docs, ...own.docs].map(row => [row.id, row])).values()];
+  const rows = [...new Map([...visible.docs, ...testimonies.docs, ...own.docs].map(row => [row.id, row])).values()];
   const [authors, counts] = await Promise.all([
     membersById(rows.map(row => row.get('owner'))),
     Promise.all(rows.map(async row => {
       const stored = row.get('prayerCount');
+      if (row.get('kind') === 'testimony') return 0;
       return typeof stored === 'number' ? stored : (await row.ref.collection('prayers').count().get()).data().count;
     }))
   ]);
   const posts = rows.map((row, index) => ({
     ...projection(row, ['author', 'text', 'created', 'status']),
+    kind: row.get('kind') === 'testimony' ? 'testimony' : 'prayer',
     mine: row.get('owner') === uid,
     prayerCount: Math.max(0, counts[index]),
+    likeCount: Math.max(0, row.get('likeCount') ?? 0),
+    commentCount: Math.max(0, row.get('commentCount') ?? 0),
     authorPhoto: authors.get(row.get('owner'))?.photo ?? ''
   }));
   return {
@@ -211,7 +262,9 @@ exports.snapshot = onCall(options, async request => {
       ...projection(row, ['text', 'created', 'status']),
       booking: Math.min(plus?.expires ?? 0, plus?.checkUntil ?? 0) > Date.now() ? row.get('booking') ?? '' : ''
     })),
-    prayed: prayed.docs.map(row => ({id: row.id}))
+    prayed: prayed.docs.map(row => ({id: row.id})),
+    liked: liked.docs.map(row => ({id: row.id})),
+    notices: notices.docs.map(row => projection(row, ['message', 'created']))
   };
 });
 
@@ -271,27 +324,42 @@ exports.submit = onCall(options, async request => {
   const uid = verified(request);
   const {id: rawId, kind, target, text: body} = request.data ?? {};
   const id = postId(rawId);
-  if (!['post', 'pray', 'unpray', 'report', 'mentor'].includes(kind)) throw new HttpsError('invalid-argument', 'Unknown action.');
-  const value = kind === 'pray' || kind === 'unpray' ? '' : text(body, kind === 'report' ? 300 : 1000, 3);
+  if (!['post', 'testimony', 'pray', 'unpray', 'like', 'unlike', 'report', 'mentor', 'delete'].includes(kind)) throw new HttpsError('invalid-argument', 'Unknown action.');
+  const targeted = ['report', 'pray', 'unpray', 'like', 'unlike', 'delete'];
+  const reaction = kind === 'like' || kind === 'unlike';
+  const value = ['pray', 'unpray', 'like', 'unlike', 'delete'].includes(kind) ? '' : text(body, kind === 'report' ? 300 : 1000, 3);
   const account = db.collection('actions').doc(uid);
   const receipt = account.collection('receipts').doc(id);
-  const post = postRef(['report', 'pray', 'unpray'].includes(kind) ? target : id);
+  const post = postRef(targeted.includes(kind) ? target : id);
   const now = Date.now();
   const day = new Date(now).toISOString().slice(0, 10);
   if (kind === 'mentor') await currentPlus(uid, request);
+  if (kind === 'delete') {
+    // Deleting is idempotent: a missing post means an earlier attempt already finished.
+    const existing = await post.get();
+    if (existing.exists && existing.get('owner') !== uid) {
+      throw new HttpsError('permission-denied', 'Only the author can delete this request.');
+    }
+    if (existing.exists) await deletePost(post, false);
+  }
   return db.runTransaction(async transaction => {
     const previous = await transaction.get(receipt);
     if (previous.exists) return {status: previous.get('status')};
     const [member, quota] = await Promise.all([transaction.get(memberRef(uid)), transaction.get(account)]);
     const count = quota.get('day') === day ? quota.get('count') : 0;
-    if (count >= 40) throw new HttpsError('failed-precondition', 'Daily action limit reached. Try again tomorrow.');
+    if (count >= 40 && kind !== 'delete' && !reaction) throw new HttpsError('failed-precondition', 'Daily action limit reached. Try again tomorrow.');
     if (!member.exists) throw new HttpsError('failed-precondition', 'Set your community name first.');
     let status;
-    if (kind === 'post') {
+    if (kind === 'delete') {
+      status = 'Deleted';
+    } else if (kind === 'post' || kind === 'testimony') {
       const existing = await transaction.get(post);
       if (existing.exists) throw new HttpsError('invalid-argument', 'That request ID is already in use.');
       status = 'Awaiting review';
-      transaction.create(post, {owner: uid, author: member.get('alias'), text: value, created: now, status});
+      transaction.create(post, {
+        owner: uid, author: member.get('alias'), text: value, created: now, status,
+        ...(kind === 'testimony' && {kind, likeCount: 0, commentCount: 0})
+      });
     } else if (kind === 'mentor') {
       const ref = db.collection('mentorship').doc(id);
       const [plus, existing] = await Promise.all([transaction.get(plusRef(uid)), transaction.get(ref)]);
@@ -310,10 +378,30 @@ exports.submit = onCall(options, async request => {
         if (record.exists && typeof record.get('prayerCount') === 'number') transaction.update(post, {prayerCount: FieldValue.increment(-1)});
       }
       status = 'Prayer removed';
+    } else if (kind === 'unlike') {
+      const like = post.collection('likes').doc(uid);
+      const [record, existing] = await Promise.all([transaction.get(post), transaction.get(like)]);
+      if (existing.exists) {
+        transaction.delete(like);
+        transaction.delete(account.collection('liked').doc(post.id));
+        if (record.exists) transaction.update(post, {likeCount: FieldValue.increment(-1)});
+      }
+      status = 'Like removed';
     } else {
       const record = await transaction.get(post);
       if (!record.exists || record.get('status') !== 'Published') throw new HttpsError('not-found', 'This request is no longer visible.');
-      if (kind === 'pray') {
+      if (kind === 'like') {
+        if (record.get('kind') !== 'testimony') throw new HttpsError('invalid-argument', 'Only testimonies can be liked.');
+        if (record.get('owner') === uid) throw new HttpsError('failed-precondition', 'This is your own testimony.');
+        const like = post.collection('likes').doc(uid);
+        if (!(await transaction.get(like)).exists) {
+          transaction.create(like, {owner: uid, created: now});
+          transaction.set(account.collection('liked').doc(post.id), {created: now});
+          transaction.update(post, {likeCount: FieldValue.increment(1)});
+        }
+        status = 'Liked';
+      } else if (kind === 'pray') {
+        if (record.get('kind') === 'testimony') throw new HttpsError('invalid-argument', 'Testimonies are liked, not prayed for.');
         if (record.get('owner') === uid) throw new HttpsError('failed-precondition', 'This is your own request.');
         const prayer = post.collection('prayers').doc(uid);
         if (!(await transaction.get(prayer)).exists) {
@@ -331,7 +419,7 @@ exports.submit = onCall(options, async request => {
         status = 'Reported';
       }
     }
-    transaction.set(account, {day, count: count + 1});
+    if (!reaction) transaction.set(account, {day, count: count + 1});
     transaction.create(receipt, {status});
     return {status};
   });
@@ -367,7 +455,8 @@ exports.prayerPeople = onCall(options, async request => {
   if (!Array.isArray(ids) || ids.length > 40) throw new HttpsError('invalid-argument', 'Choose up to 40 requests.');
   const refs = [...new Set(ids.map(postId))].map(postRef);
   const records = refs.length ? await db.getAll(...refs) : [];
-  const visible = records.filter(row => row.exists && (row.get('status') === 'Published' || row.get('owner') === uid));
+  const visible = records.filter(row => row.exists && row.get('kind') !== 'testimony' &&
+    (row.get('status') === 'Published' || row.get('owner') === uid));
   const prayers = await Promise.all(visible.map(row => row.ref.collection('prayers').orderBy('created', 'desc').limit(4).get()));
   const members = await membersById(prayers.flatMap(rows => rows.docs.map(prayer => prayer.id)));
   return {posts: visible.map((row, index) => ({
@@ -377,6 +466,76 @@ exports.prayerPeople = onCall(options, async request => {
       return {id: stableHash(`${row.id}:${prayer.id}`), name: alias, photo: photo ?? ''};
     })
   }))};
+});
+
+exports.testimonyComments = onCall(options, async request => {
+  const uid = verified(request);
+  const post = postRef(request.data?.post);
+  const record = await post.get();
+  if (!record.exists || record.get('kind') !== 'testimony') throw new HttpsError('not-found', 'Testimony not found.');
+  if (record.get('owner') !== uid) {
+    await requireSupporter(request, 'Reading comments is part of Flourish Supporter.');
+    if (record.get('status') !== 'Published') throw new HttpsError('not-found', 'Testimony not found.');
+  }
+  const rows = await post.collection('comments').orderBy('created', 'desc').limit(100).get();
+  const members = await membersById(rows.docs.map(row => row.get('owner')));
+  return {comments: rows.docs.filter(row => members.has(row.get('owner'))).map(row => {
+    const {alias, photo} = members.get(row.get('owner'));
+    return {
+      id: row.id,
+      name: alias,
+      photo: photo ?? '',
+      text: row.get('text'),
+      created: row.get('created'),
+      reply: row.get('reply') ?? '',
+      repliedAt: row.get('repliedAt') ?? 0,
+      mine: row.get('owner') === uid
+    };
+  })};
+});
+
+// Comments are written online only: they need Supporter, one per member, and the author can answer each comment once.
+exports.testimonyComment = onCall(options, async request => {
+  const uid = verified(request);
+  const {kind, comment, text: body} = request.data ?? {};
+  if (!['comment', 'reply', 'report'].includes(kind)) throw new HttpsError('invalid-argument', 'Unknown action.');
+  const post = postRef(request.data?.post);
+  const value = text(body, kind === 'report' ? 300 : 500, kind === 'report' ? 3 : 2);
+  if (kind === 'comment') await requireSupporter(request, 'Commenting is part of Flourish Supporter.');
+  const now = Date.now();
+  return db.runTransaction(async transaction => {
+    const [member, record] = await Promise.all([transaction.get(memberRef(uid)), transaction.get(post)]);
+    if (!member.exists) throw new HttpsError('failed-precondition', 'Set your community name first.');
+    if (!record.exists || record.get('kind') !== 'testimony') throw new HttpsError('not-found', 'This testimony is no longer visible.');
+    const owner = record.get('owner') === uid;
+    if (kind === 'reply') {
+      if (!owner) throw new HttpsError('permission-denied', 'Only the author can reply.');
+      const ref = post.collection('comments').doc(commentId(comment));
+      const existing = await transaction.get(ref);
+      if (!existing.exists) throw new HttpsError('not-found', 'This comment is no longer available.');
+      if (existing.get('reply')) throw new HttpsError('already-exists', 'You have already replied to this comment.');
+      transaction.update(ref, {reply: value, repliedAt: now});
+      return {ok: true};
+    }
+    if (record.get('status') !== 'Published') throw new HttpsError('not-found', 'This testimony is no longer visible.');
+    if (kind === 'comment') {
+      if (owner) throw new HttpsError('failed-precondition', 'Reply to comments on your own testimony instead.');
+      const ref = commentRef(post, uid);
+      if ((await transaction.get(ref)).exists) throw new HttpsError('already-exists', 'You have already commented on this testimony.');
+      transaction.create(ref, {owner: uid, text: value, created: now, reply: '', repliedAt: 0});
+      transaction.update(post, {commentCount: FieldValue.increment(1)});
+      return {ok: true};
+    }
+    const ref = post.collection('comments').doc(commentId(comment));
+    const report = db.collection('reports').doc(`${post.id}_${ref.id}_${uid}`);
+    const [existing, reported] = await Promise.all([transaction.get(ref), transaction.get(report)]);
+    if (!existing.exists) throw new HttpsError('not-found', 'This comment is no longer available.');
+    if (existing.get('owner') === uid) throw new HttpsError('failed-precondition', 'This is your own comment.');
+    if (!reported.exists) {
+      transaction.create(report, {owner: uid, post: post.id, comment: ref.id, reason: value, created: now, resolved: false});
+    }
+    return {ok: true};
+  });
 });
 
 exports.verifyPurchase = onCall(options, async request => {
@@ -503,11 +662,13 @@ exports.moderation = onCall(options, async request => {
     db.collection('moderatorApplications').where('status', 'in', ['Pending', 'Approving'])
       .orderBy('created').limit(30).get()
   ]);
-  const reportPosts = reports.empty ? [] : await db.getAll(...reports.docs.map(row => postRef(row.get('post'))));
+  const reportTargets = reports.empty ? [] : await db.getAll(...reports.docs.map(row => row.get('comment')
+    ? postRef(row.get('post')).collection('comments').doc(row.get('comment'))
+    : postRef(row.get('post'))));
   return {
-    pending: pending.docs.map(row => projection(row, ['author', 'text'])),
+    pending: pending.docs.map(row => projection(row, ['author', 'text', 'kind'])),
     reports: reports.docs.map((row, i) => ({
-      ...projection(row, ['reason', 'post']), text: reportPosts[i].get('text') ?? 'Request unavailable'
+      ...projection(row, ['reason', 'post', 'comment']), text: reportTargets[i].get('text') ?? 'Request unavailable'
     })),
     matches: matches.docs.map(row => projection(row, ['text'])),
     mentors: mentors.docs.map(row => projection(row, ['alias'])),
@@ -571,7 +732,7 @@ async function rejectModeratorApplication(applicantUid, reviewerUid) {
 
 exports.moderationAction = onCall(options, async request => {
   const reviewerUid = moderate(request);
-  const {kind, id, mentor} = request.data ?? {};
+  const {kind, id, mentor, comment} = request.data ?? {};
   if (kind === 'approveModerator' || kind === 'rejectModerator') {
     const applicantUid = text(id, 128, 1);
     if (!/^[A-Za-z0-9_-]+$/.test(applicantUid)) {
@@ -579,6 +740,10 @@ exports.moderationAction = onCall(options, async request => {
     }
     if (kind === 'approveModerator') await approveModeratorApplication(applicantUid, reviewerUid);
     else await rejectModeratorApplication(applicantUid, reviewerUid);
+  } else if (kind === 'delete') {
+    await deletePost(postRef(id), true);
+  } else if (kind === 'deleteComment') {
+    await deleteComment(postRef(id), commentId(comment));
   } else await db.runTransaction(async transaction => {
     if (kind === 'publish' || kind === 'hide') {
       const ref = postRef(id);
@@ -613,6 +778,53 @@ exports.moderationAction = onCall(options, async request => {
   return {ok: true};
 });
 
+// Feedback goes only to the owner. A reply reaches the sender as a notice, so no email address is ever collected.
+// The app tells feedback notices apart by the "feedback-" id prefix.
+exports.feedback = onCall(options, async request => {
+  const {kind, id, text: body, reply} = request.data ?? {};
+  if (kind === 'send') {
+    const uid = verified(request);
+    const message = text(body, 1000, 10);
+    const now = Date.now();
+    const recent = await db.collection('feedback').where('uid', '==', uid).where('created', '>', now - 86_400_000).count().get();
+    if (recent.data().count >= feedbackDailyLimit) {
+      throw new HttpsError('failed-precondition', 'You have sent several messages today. Please try again tomorrow.');
+    }
+    const member = await memberRef(uid).get();
+    await db.collection('feedback').add({
+      uid, name: member.get('alias') ?? 'Flourish member', text: message, created: now, status: 'Open',
+      expireAt: new Date(now + feedbackLifetimeMs)
+    });
+    return {ok: true};
+  }
+  verified(request);
+  if (!isOwner(request)) throw new HttpsError('permission-denied', 'Owner access required.');
+  if (kind === 'inbox') {
+    const open = await db.collection('feedback').where('status', '==', 'Open').orderBy('created').limit(30).get();
+    return {feedback: open.docs.map(row => projection(row, ['name', 'text', 'created']))};
+  }
+  if (kind !== 'reply' && kind !== 'close') throw new HttpsError('invalid-argument', 'Unknown feedback action.');
+  if (typeof id !== 'string' || !/^[A-Za-z0-9]{20}$/.test(id)) throw new HttpsError('invalid-argument', 'Invalid feedback ID.');
+  const answer = kind === 'reply' ? text(reply, 1000, 2) : '';
+  const ref = db.collection('feedback').doc(id);
+  await db.runTransaction(async transaction => {
+    const item = await transaction.get(ref);
+    if (!item.exists || item.get('status') !== 'Open') {
+      throw new HttpsError('failed-precondition', 'This feedback was already handled.');
+    }
+    const now = Date.now();
+    if (kind === 'close') return transaction.update(ref, {status: 'Closed'});
+    const original = item.get('text');
+    const quote = original.length > 80 ? `${original.slice(0, 80)}…` : original;
+    transaction.update(ref, {status: 'Answered', reply: answer, repliedAt: now});
+    transaction.set(noticeRef(`feedback-${id}`, item.get('uid')), {
+      reporter: item.get('uid'), message: `You wrote: "${quote}"\n\n${answer}`, created: now,
+      expireAt: new Date(now + noticeLifetimeMs)
+    });
+  });
+  return {ok: true};
+});
+
 exports.deleteAccount = onCall({...options, timeoutSeconds: 120}, async request => {
   const uid = verified(request);
   if (typeof request.auth.token.auth_time !== 'number' || Date.now() / 1000 - request.auth.token.auth_time > 300) {
@@ -620,30 +832,39 @@ exports.deleteAccount = onCall({...options, timeoutSeconds: 120}, async request 
   }
   await db.batch().set(deletionRef(uid), {expireAt: new Date(Date.now() + 86_400_000)})
     .delete(memberRef(uid)).delete(moderatorApplicationRef(uid)).delete(sponsoredClaimRef(uid)).commit();
-  const [posts, reports, requests, prayers, tokens, giftTokens, applicantEvents, reviewerEvents, reviewedApplications] = await Promise.all([
+  const [posts, reports, requests, prayers, likes, comments, tokens, giftTokens, applicantEvents, reviewerEvents, reviewedApplications, notices, feedback] = await Promise.all([
     db.collection('posts').where('owner', '==', uid).get(),
     db.collection('reports').where('owner', '==', uid).get(),
     db.collection('mentorship').where('owner', '==', uid).get(),
     db.collectionGroup('prayers').where('owner', '==', uid).get(),
+    db.collectionGroup('likes').where('owner', '==', uid).get(),
+    db.collectionGroup('comments').where('owner', '==', uid).get(),
     db.collection('playTokens').where('owner', '==', uid).get(),
     db.collection('giftTokens').where('owner', '==', uid).get(),
     db.collection('moderatorApplicationEvents').where('uid', '==', uid).get(),
     db.collection('moderatorApplicationEvents').where('actor', '==', uid).get(),
-    db.collection('moderatorApplications').where('reviewedBy', '==', uid).get()
+    db.collection('moderatorApplications').where('reviewedBy', '==', uid).get(),
+    db.collection('notices').where('reporter', '==', uid).get(),
+    db.collection('feedback').where('uid', '==', uid).get()
   ]);
   const postReports = await Promise.all(posts.docs.map(post => db.collection('reports').where('post', '==', post.id).get()));
   const ownedPosts = new Set(posts.docs.map(post => post.id));
-  await Promise.all(prayers.docs.map(prayer => prayer.ref.parent.parent).filter(ref => !ownedPosts.has(ref.id))
-    .map(ref => db.runTransaction(async transaction => {
-      if (typeof (await transaction.get(ref)).get('prayerCount') === 'number') {
-        transaction.update(ref, {prayerCount: FieldValue.increment(-1)});
-      }
-    })));
+  const counted = [
+    ...prayers.docs.map(row => [row, 'prayerCount']),
+    ...likes.docs.map(row => [row, 'likeCount']),
+    ...comments.docs.map(row => [row, 'commentCount'])
+  ].filter(([row]) => !ownedPosts.has(row.ref.parent.parent.id));
+  await Promise.all(counted.map(([row, field]) => db.runTransaction(async transaction => {
+    const ref = row.ref.parent.parent;
+    if (typeof (await transaction.get(ref)).get(field) === 'number') {
+      transaction.update(ref, {[field]: FieldValue.increment(-1)});
+    }
+  })));
   await Promise.all(posts.docs.map(post => db.recursiveDelete(post.ref)));
   const writer = db.bulkWriter();
   const documents = new Map(
-    [...reports.docs, ...postReports.flatMap(result => result.docs), ...requests.docs, ...prayers.docs, ...tokens.docs,
-      ...giftTokens.docs, ...applicantEvents.docs, ...reviewerEvents.docs]
+    [...reports.docs, ...postReports.flatMap(result => result.docs), ...requests.docs, ...prayers.docs, ...likes.docs,
+      ...comments.docs, ...tokens.docs, ...giftTokens.docs, ...applicantEvents.docs, ...reviewerEvents.docs, ...notices.docs, ...feedback.docs]
       .map(row => [row.ref.path, row.ref])
   );
   const anonymizeReviews = reviewedApplications.docs.map(row => writer.update(row.ref, {reviewedBy: null}));

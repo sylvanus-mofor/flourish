@@ -67,6 +67,7 @@ import app.flourish.prayer.domain.Reflection
 import app.flourish.prayer.domain.Tradition
 import kotlinx.coroutines.flow.flowOf
 import java.time.Instant
+import java.time.LocalDate
 import java.time.Month
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -106,29 +107,48 @@ internal fun rememberSignedInMember(app: FlourishApp): Member? {
 /** The signed-in member while their Supporter access is active, otherwise null. */
 internal fun Member?.activeSupporter(now: Long): Member? = this?.takeIf { it.plusUntil > now }
 
-internal data class JourneyNext(val journey: GuidedJourney, val day: Int, val finished: Int) {
+internal data class JourneyNext(val journey: GuidedJourney, val day: Int, val finished: Int, val daysUntilOpen: Int = 0) {
     val complete get() = finished == journey.steps.size
+    val locked get() = daysUntilOpen > 0
 }
+
+/** Polite message for a journey day that has not opened yet, given how many days away it is. */
+internal fun dayOpensText(day: Int, daysAway: Int) =
+    "Day ${day + 1} opens " + if (daysAway == 1) "tomorrow" else "in $daysAway days"
 
 internal fun FlourishApp.nextJourney(uid: String, tradition: Tradition): JourneyNext {
     val prefs = getSharedPreferences("plans", 0)
     fun done(title: String, day: Int) = prefs.getBoolean("$uid:$title:$day", false)
     val (journey, day) = Content.nextStep(Content.journeysFor(tradition)) { title, index -> done(title, index) }
-    return JourneyNext(journey, day, journey.steps.indices.count { done(journey.title, it) })
+    val doneDays = journey.steps.indices.map { done(journey.title, it) }
+    val start = prefs.getString("$uid:${journey.title}:start", null)?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+    val finished = doneDays.count { it }
+    val daysUntilOpen = if (finished == doneDays.size) 0 else
+        (day - Content.unlockedDays(start, LocalDate.now(), doneDays) + 1).coerceAtLeast(0)
+    return JourneyNext(journey, day, finished, daysUntilOpen)
 }
 
 @Composable
 internal fun ContinueJourneyCard(app: FlourishApp, member: Member, tradition: Tradition, onOpen: () -> Unit) {
     val next = remember(member.uid, tradition) { app.nextJourney(member.uid, tradition) }
-    Panel("Continue your journey") {
+    Panel(if (next.locked) "See your journey" else "Continue your journey") {
         Text(next.journey.title, style = MaterialTheme.typography.titleMedium)
         Text(
-            if (next.complete) "Journey complete. Well done." else "Day ${next.day + 1}: ${next.journey.steps[next.day].title}",
+            when {
+                next.complete -> "Journey complete. Well done."
+                next.locked -> dayOpensText(next.day, next.daysUntilOpen) + "."
+                else -> "Day ${next.day + 1}: ${next.journey.steps[next.day].title}"
+            },
             color = FlourishTokens.TextSecondary
         )
         JourneyProgressBar(next.finished / next.journey.steps.size.coerceAtLeast(1).toFloat())
         Action(
-            if (next.complete) "Review journey" else if (next.finished == 0) "Begin" else "Continue",
+            when {
+                next.complete -> "Review journey"
+                next.locked -> "View journey"
+                next.finished == 0 -> "Begin"
+                else -> "Continue"
+            },
             icon = Icons.Filled.PlayArrow,
             click = onOpen
         )
@@ -157,6 +177,7 @@ internal fun SupporterHub(app: FlourishApp, member: Member, tradition: Tradition
             Icons.Filled.Explore, "Guided journeys",
             when {
                 next.complete -> "${next.journey.title} complete"
+                next.locked -> "See ${next.journey.title}, ${dayOpensText(next.day, next.daysUntilOpen).replaceFirstChar { it.lowercase() }}"
                 next.finished == 0 -> "Begin ${next.journey.title}"
                 else -> "Continue ${next.journey.title}, day ${next.day + 1}"
             },
@@ -320,7 +341,8 @@ internal fun JourneyPanel(
         FlowRow(horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.XSmall)) {
             done.forEachIndexed { index, complete -> DayChip(index, complete, index == day) { onDay(index) } }
         }
-        Check("Mark day ${day + 1} complete", done.getOrElse(day) { false }, success = true, set = onToggle)
+        val dayDone = done.getOrElse(day) { false }
+        Check(if (dayDone) "Mark day ${day + 1} incomplete" else "Mark day ${day + 1} complete", dayDone, success = true, set = onToggle)
     }
 }
 
@@ -349,7 +371,7 @@ private fun DayChip(index: Int, complete: Boolean, selected: Boolean, onClick: (
         Box(
             Modifier.size(FlourishTokens.IconSize.Large).clip(CircleShape)
                 .background(if (complete) FlourishTokens.PrimaryTint else FlourishTokens.SurfacePage)
-                .then(if (selected) Modifier.border(2.dp, primary, CircleShape) else Modifier)
+                .then(if (selected) Modifier.border(2.dp, primary, CircleShape) else Modifier.buttonBorder(CircleShape))
                 .clearAndSetSemantics {
                     contentDescription = "Day ${index + 1}" + if (complete) ", complete" else ""
                 },

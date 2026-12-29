@@ -24,6 +24,13 @@ function postId(value) {
   return value;
 }
 
+function commentId(value) {
+  if (typeof value !== 'string' || !/^[0-9a-f]{64}$/.test(value)) {
+    throw new HttpsError('invalid-argument', 'Invalid comment ID.');
+  }
+  return value;
+}
+
 function profile(value) {
   const alias = text(value.alias, 34, 4);
   const city = text(value.city, 60);
@@ -100,6 +107,6 @@ function sponsoredGrant(existingPlus, lastClaimedAt, now) {
 }
 
 module.exports = {
-  text, postId, profile, photoUrl, photoChoice, entitlement, oneTimeEntitlement, sponsoredGrant,
+  text, postId, commentId, profile, photoUrl, photoChoice, entitlement, oneTimeEntitlement, sponsoredGrant,
   stableHash, packageName, product, sponsorProduct, supportProduct, sponsoredClaimCooldownMs
 };
