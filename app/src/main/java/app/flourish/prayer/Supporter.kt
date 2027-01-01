@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Widgets
+import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalContentColor
@@ -141,7 +142,7 @@ internal fun ContinueJourneyCard(app: FlourishApp, member: Member, tradition: Tr
             },
             color = FlourishTokens.TextSecondary
         )
-        JourneyProgressBar(next.finished / next.journey.steps.size.coerceAtLeast(1).toFloat())
+        ProgressBar(next.finished / next.journey.steps.size.coerceAtLeast(1).toFloat())
         Action(
             when {
                 next.complete -> "Review journey"
@@ -222,7 +223,7 @@ internal fun SupporterBenefits(tradition: Tradition) {
         )
         BenefitRow(
             Icons.Filled.Insights, "Faithfulness Review",
-            "Look back on your year in prayer: themes, monthly rhythm and answered prayers."
+            "Look back on your year in prayer: themes, monthly rhythm, streaks, journeys, community impact and answered prayers."
         ) { ExamplePreview { MonthlyBars(listOf(2, 3, 2, 5, 4, 6, 3, 4, 7, 5, 4, 6)) } }
         BenefitRow(
             Icons.Filled.Group, "Prayer circle",
@@ -332,7 +333,7 @@ internal fun JourneyPanel(
         if (tradition != Tradition.Shared && journey.tradition == tradition) {
             Text("Matched to your ${tradition.title} preference", color = FlourishTokens.Secondary, style = MaterialTheme.typography.labelLarge)
         }
-        JourneyProgressBar(finished / done.size.coerceAtLeast(1).toFloat())
+        ProgressBar(finished / done.size.coerceAtLeast(1).toFloat())
         Text(
             if (finished == done.size) "Journey complete. Well done." else "$finished of ${done.size} days complete",
             color = if (finished == done.size) FlourishTokens.Secondary else FlourishTokens.TextSecondary,
@@ -347,7 +348,7 @@ internal fun JourneyPanel(
 }
 
 @Composable
-private fun JourneyProgressBar(fraction: Float) {
+internal fun ProgressBar(fraction: Float) {
     LinearProgressIndicator(
         progress = { fraction },
         modifier = Modifier.fillMaxWidth().height(FlourishTokens.Spacing.Small).clip(CircleShape),
@@ -488,6 +489,29 @@ internal fun FaithfulnessPanel(
             Text("Your rhythm in $selectedYear", style = MaterialTheme.typography.labelLarge)
             MonthlyBars(review.monthlyCounts)
         }
+        if (review.daysPracticed > 0) {
+            Text("Consistency in $selectedYear", style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)) {
+                StatTile(review.daysPracticed, "Days practiced", Modifier.weight(1f))
+                StatTile(review.longestStreak, "Longest streak", Modifier.weight(1f))
+                review.currentStreak?.let { StatTile(it, "Current streak", Modifier.weight(1f), gold = true) }
+            }
+        }
+        if (review.journeyDaysDone > 0) {
+            Text("Guided journeys, all time", style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)) {
+                StatTile(review.journeysFinished, "Journeys finished", Modifier.weight(1f), gold = true)
+                StatTile(review.journeyDaysDone, "Days completed", Modifier.weight(1f))
+            }
+        }
+        if (review.requestsShared + review.testimoniesShared > 0) {
+            Text("Community in $selectedYear", style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)) {
+                StatTile(review.requestsShared, "Requests shared", Modifier.weight(1f))
+                StatTile(review.prayersReceived, "Prayers received", Modifier.weight(1f), gold = true)
+                StatTile(review.testimoniesShared, "Testimonies", Modifier.weight(1f))
+            }
+        }
         if (review.topThemes.isNotEmpty()) {
             Text("Themes you return to", style = MaterialTheme.typography.labelLarge)
             FlowRow(
@@ -556,26 +580,61 @@ private fun MonthlyBars(counts: List<Int>) {
 }
 
 @Composable
-internal fun PrayerCirclePanel(posts: List<WallPost>, people: Map<String, List<AvatarPerson>>, onOpen: (String) -> Unit) {
+internal fun PrayerCirclePanel(
+    posts: List<WallPost>,
+    testimonies: List<WallPost>,
+    people: Map<String, List<AvatarPerson>>,
+    onOpen: (String) -> Unit
+) {
     val total = posts.sumOf { it.prayerCount }
     Panel("Prayer circle") {
-        if (posts.isEmpty()) {
+        if (posts.isEmpty() && testimonies.isEmpty()) {
             Text(
                 "Share a request on the Wall. Once it is published and others pray, you will see who prayed for you here.",
                 color = FlourishTokens.TextSecondary
             )
             return@Panel
         }
-        Text(
-            if (total == 0) "No one has prayed for your requests yet."
-            else "$total ${if (total == 1) "prayer" else "prayers"} across ${posts.size} ${if (posts.size == 1) "request" else "requests"}.",
-            color = FlourishTokens.TextSecondary
-        )
-        posts.take(5).forEach { post ->
-            Surface(shape = RoundedCornerShape(FlourishTokens.Radius.Small), color = FlourishTokens.SurfacePage) {
-                Column(Modifier.fillMaxWidth().padding(FlourishTokens.Spacing.Small), verticalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.XSmall)) {
-                    Text(post.text, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = FlourishTokens.Spacing.Small))
-                    PrayerCount(post.prayerCount, people[post.id].orEmpty(), { onOpen(post.id) }.takeIf { post.prayerCount > 0 })
+        if (posts.isEmpty()) {
+            Text("You have not shared a prayer request yet. Share one on the Wall and you will see who prayed for you here.", color = FlourishTokens.TextSecondary)
+        } else {
+            Text(
+                if (total == 0) "No one has prayed for your requests yet. They are still held in the circle."
+                else "$total ${if (total == 1) "prayer" else "prayers"} across ${posts.size} ${if (posts.size == 1) "request" else "requests"}.",
+                color = FlourishTokens.TextSecondary
+            )
+            val names = posts.flatMap { people[it.id].orEmpty() }.map { it.name }.distinct().take(3)
+            if (names.isNotEmpty()) {
+                Text("Including ${names.joinToString(", ")}.", color = FlourishTokens.TextSecondary, style = MaterialTheme.typography.bodyMedium)
+            }
+            posts.take(5).forEach { post ->
+                Surface(shape = RoundedCornerShape(FlourishTokens.Radius.Small), color = FlourishTokens.SurfacePage) {
+                    Column(Modifier.fillMaxWidth().padding(FlourishTokens.Spacing.Small), verticalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.XSmall)) {
+                        Text(post.text, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = FlourishTokens.Spacing.Small))
+                        PrayerCount(post.prayerCount, people[post.id].orEmpty(), { onOpen(post.id) }.takeIf { post.prayerCount > 0 })
+                    }
+                }
+            }
+        }
+        if (testimonies.isNotEmpty()) {
+            Text("Your testimonies", style = MaterialTheme.typography.labelLarge)
+            testimonies.take(5).forEach { post ->
+                Surface(shape = RoundedCornerShape(FlourishTokens.Radius.Small), color = FlourishTokens.SurfacePage) {
+                    Column(Modifier.fillMaxWidth().padding(FlourishTokens.Spacing.Small), verticalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.XSmall)) {
+                        Text(post.text, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = FlourishTokens.Spacing.Small))
+                        Row(
+                            Modifier.padding(horizontal = FlourishTokens.Spacing.Small),
+                            horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Outlined.ThumbUp, null, Modifier.size(FlourishTokens.IconSize.Small), tint = FlourishTokens.Secondary)
+                            Text(
+                                "${post.likeCount} ${if (post.likeCount == 1) "like" else "likes"} and ${post.commentCount} ${if (post.commentCount == 1) "comment" else "comments"}",
+                                color = FlourishTokens.TextSecondary,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
                 }
             }
         }

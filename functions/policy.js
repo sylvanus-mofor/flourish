@@ -83,8 +83,9 @@ function entitlement(purchase, uid, now) {
   };
 }
 
+// A null uid is a guest: only purchases made without an account id can be redeemed.
 function oneTimeEntitlement(purchase, uid) {
-  if (purchase.obfuscatedExternalAccountId && purchase.obfuscatedExternalAccountId !== stableHash(uid)) {
+  if (purchase.obfuscatedExternalAccountId && (!uid || purchase.obfuscatedExternalAccountId !== stableHash(uid))) {
     throw new HttpsError('permission-denied', 'This Play purchase belongs to a different Flourish account.');
   }
   const purchased = purchase.purchaseState === 0;

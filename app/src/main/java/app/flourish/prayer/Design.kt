@@ -131,6 +131,7 @@ internal object FlourishTokens {
     }
 
     object Illustration {
+        val Small = 64.dp
         val Medium = 128.dp
     }
 

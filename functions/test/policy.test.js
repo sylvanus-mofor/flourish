@@ -60,6 +60,8 @@ test('one-time gift verification checks ownership and consumption state', () => 
   assert.deepEqual(oneTimeEntitlement({...purchase, consumptionState: 1}, 'alice'), {valid: true, consume: false});
   assert.deepEqual(oneTimeEntitlement({...purchase, purchaseState: 1}, 'alice'), {valid: false, consume: false});
   assert.throws(() => oneTimeEntitlement(purchase, 'bob'), {code: 'permission-denied'});
+  assert.throws(() => oneTimeEntitlement(purchase, null), {code: 'permission-denied'});
+  assert.deepEqual(oneTimeEntitlement({purchaseState: 0, consumptionState: 0}, null), {valid: true, consume: true});
 });
 
 test('sponsored months enforce active status and 90-day cooldown', () => {

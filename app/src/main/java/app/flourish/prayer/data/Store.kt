@@ -12,7 +12,8 @@ data class Journal(
     val body: String,
     val tags: String,
     val answered: Boolean,
-    val updated: Long
+    val updated: Long,
+    @ColumnInfo(defaultValue = "0") val created: Long = updated
 )
 
 @Entity
@@ -185,7 +186,7 @@ interface Store {
 @Database(
     entities = [Journal::class, VerseMark::class, WallPost::class, PrayerReceipt::class, PrayerPreview::class,
         Prayed::class, Liked::class, CommentCache::class, MentorRequest::class, Notice::class, Outbox::class, Member::class],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class FlourishDatabase : RoomDatabase() {
@@ -233,7 +234,14 @@ abstract class FlourishDatabase : RoomDatabase() {
             }
         }
 
+        private val journalCreated = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE Journal ADD COLUMN created INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE Journal SET created = updated")
+            }
+        }
+
         fun open(context: Context) = Room.databaseBuilder(context, FlourishDatabase::class.java, "flourish.db")
-            .addMigrations(photosAndCounts, moderatorNotices, testimonies, cachedComments, ownerFlag).build()
+            .addMigrations(photosAndCounts, moderatorNotices, testimonies, cachedComments, ownerFlag, journalCreated).build()
     }
 }

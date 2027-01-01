@@ -20,6 +20,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
@@ -173,9 +174,14 @@ internal fun OnlinePage(
         EmptyState(R.drawable.empty_offline, "Community is off", "Prayer, Scripture and your journal still work offline.")
     } else {
         val owner = uid
-        if (owner == null) Account(community, plus, tradition, run, notify, back)
+        // A plan picked before sign-in survives the account and profile steps.
+        var subscribeIntent by rememberSaveable { mutableStateOf<String?>(null) }
+        if (owner == null) Account(community, plus, tradition, run, notify, back, app, subscribeIntent) { subscribeIntent = it }
         else key(owner, plus) {
-            MemberPage(app, owner, plus, now, bibleVersion, tradition, run, notify, back, openAccount, onAccountOpened)
+            MemberPage(
+                app, owner, plus, now, bibleVersion, tradition, run, notify, back, openAccount, onAccountOpened,
+                subscribeIntent
+            ) { subscribeIntent = null }
         }
     }
 }
@@ -183,7 +189,8 @@ internal fun OnlinePage(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Account(
-    community: Community, plus: Boolean, tradition: Tradition, run: RunAction, notify: suspend (String) -> Unit, back: (() -> Unit)?
+    community: Community, plus: Boolean, tradition: Tradition, run: RunAction, notify: suspend (String) -> Unit, back: (() -> Unit)?,
+    app: FlourishApp, subscribeIntent: String?, onSubscribeIntent: (String) -> Unit
 ) {
     val activity = LocalActivity.current
     val googleClientId = remember(activity) {
@@ -193,6 +200,11 @@ private fun Account(
         }
     }
     var showEmail by rememberSaveable { mutableStateOf(false) }
+    // The Supporter page leads with plans. Account fields appear once someone commits or says they already subscribe.
+    var existingSupporter by rememberSaveable { mutableStateOf(false) }
+    val signInVisible = !plus || existingSupporter || subscribeIntent != null
+    var revealTick by remember { mutableIntStateOf(0) }
+    val listState = rememberLazyListState()
     var email by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
@@ -270,6 +282,12 @@ private fun Account(
         }
     }
     val behavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    LaunchedEffect(revealTick) {
+        if (revealTick > 0) {
+            withFrameNanos { }
+            if (reducedMotion) listState.scrollToItem(SIGN_IN_ITEM) else listState.animateScrollToItem(SIGN_IN_ITEM)
+        }
+    }
     Column(Modifier.fillMaxSize().background(FlourishTokens.SurfacePage).nestedScroll(behavior.nestedScrollConnection)) {
         FlourishLargeTopBar(
             title = if (plus) "Flourish Supporter" else "Prayer wall",
@@ -277,6 +295,7 @@ private fun Account(
             back = back
         )
         LazyColumn(
+            state = listState,
             contentPadding = PaddingValues(FlourishTokens.Spacing.Medium),
             verticalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Medium)
         ) {
@@ -287,7 +306,7 @@ private fun Account(
                         style = MaterialTheme.typography.headlineSmall
                     )
                     Text(
-                        if (plus) "Here is what Supporter adds. Sign in below to subscribe, restore a purchase or begin."
+                        if (plus) "Here is what Supporter adds. Choose a plan below to begin."
                         else "Sign in to share a request, pray for others and stay connected.",
                         color = FlourishTokens.TextSecondary,
                         style = MaterialTheme.typography.bodyLarge
@@ -301,11 +320,35 @@ private fun Account(
                     }
                 }
             }
-            if (plus) item { SupporterPitch(tradition) }
-            if (hasGoogle && !showEmail) {
+            if (plus) {
+                item { SupporterPitch(tradition) }
+                item {
+                    SignedOutPlans(
+                        chosen = subscribeIntent != null,
+                        onChoose = {
+                            onSubscribeIntent(it)
+                            revealTick++
+                        },
+                        onChange = onSubscribeIntent,
+                        onExisting = {
+                            existingSupporter = true
+                            revealTick++
+                        }
+                    )
+                }
+            }
+            if (plus && signInVisible) item {
+                Text(
+                    if (subscribeIntent != null) "Create your free account to finish. Google Play opens right after."
+                    else "Sign in to restore your Supporter access.",
+                    color = FlourishTokens.TextSecondary,
+                    style = MaterialTheme.typography.bodyLarge
+                )
+            }
+            if (signInVisible && hasGoogle && !showEmail) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)) {
-                        GoogleSignInButton(enabled = !busy, click = signInWithGoogle)
+                        GoogleSignInButton(if (plus) "Continue with Google" else "Sign in with Google", enabled = !busy, click = signInWithGoogle)
                         TextButton({ showEmail = true }, enabled = !busy) {
                             Icon(Icons.Filled.MailOutline, contentDescription = null)
                             Spacer(Modifier.width(FlourishTokens.Spacing.Small))
@@ -314,9 +357,9 @@ private fun Account(
                     }
                 }
             }
-            item {
+            if (signInVisible) item {
                 AnimatedVisibility(
-                    visible = showEmail || !hasGoogle,
+                    visible = signInVisible && (showEmail || !hasGoogle),
                     enter = fadeIn(tween(if (reducedMotion) 0 else 200)) +
                         expandVertically(tween(if (reducedMotion) 0 else 350)),
                     exit = fadeOut(tween(if (reducedMotion) 0 else 120)) +
@@ -379,6 +422,16 @@ private fun Account(
                     }
                 }
             }
+            if (plus) item {
+                SupportFlourishCard(
+                    app = app,
+                    run = run,
+                    notify = notify,
+                    title = "Prefer a one-time gift?",
+                    subtitle = "No account or subscription needed. A one-time gift keeps Flourish running with no annoying ads, or you can sponsor a month for someone else.",
+                    primary = false
+                )
+            }
             item {
                 Row(
                     modifier = Modifier.padding(top = FlourishTokens.Spacing.Small),
@@ -402,8 +455,40 @@ private fun Account(
     }
 }
 
+private const val SIGN_IN_ITEM = 3
+
 @Composable
-private fun GoogleSignInButton(enabled: Boolean, click: () -> Unit) {
+private fun SignedOutPlans(chosen: Boolean, onChoose: (String) -> Unit, onChange: (String) -> Unit, onExisting: () -> Unit) {
+    val context = LocalContext.current
+    val play = remember { Play(context) { _, _ -> } }
+    DisposableEffect(play) { onDispose { play.close() } }
+    var offers by remember { mutableStateOf<List<ProductDetails.SubscriptionOfferDetails>?>(null) }
+    var selectedToken by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(play) {
+        offers = try { play.offer().baseOffers() } catch (_: Exception) { emptyList() }
+    }
+    val plans = offers.orEmpty()
+    val selected = plans.preferred(selectedToken)
+    // Plans are optional context here: without them the button still starts the account step.
+    val period = selected?.period().orEmpty()
+    LaunchedEffect(period, chosen) { if (chosen) onChange(period) }
+    Panel("Choose your plan") {
+        when {
+            offers == null -> Text("Loading plans from Google Play...", color = FlourishTokens.TextSecondary)
+            plans.isNotEmpty() -> PlanChoices(plans, selected?.offerToken) { selectedToken = it }
+            else -> Text(
+                "Plans appear here when Google Play is reachable.",
+                color = FlourishTokens.TextSecondary,
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+        Action("Become a Supporter", icon = Icons.Filled.Star) { onChoose(period) }
+        TextButton(onExisting) { ActionLabel("Already a Supporter? Sign in", Icons.Filled.Lock) }
+    }
+}
+
+@Composable
+private fun GoogleSignInButton(label: String, enabled: Boolean, click: () -> Unit) {
     val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     val haptic = LocalHapticFeedback.current
     Button(
@@ -433,7 +518,7 @@ private fun GoogleSignInButton(enabled: Boolean, click: () -> Unit) {
                     .align(Alignment.CenterStart)
                     .size(FlourishTokens.IconSize.Medium)
             )
-            Text("Sign in with Google", style = MaterialTheme.typography.labelLarge)
+            Text(label, style = MaterialTheme.typography.labelLarge)
         }
     }
 }
@@ -461,7 +546,9 @@ private fun MemberPage(
     notify: suspend (String) -> Unit,
     back: (() -> Unit)?,
     openAccount: Boolean,
-    onAccountOpened: () -> Unit
+    onAccountOpened: () -> Unit,
+    subscribeIntent: String?,
+    onIntentUsed: () -> Unit
 ) {
     val store = app.database.store()
     val community = app.community
@@ -636,14 +723,15 @@ private fun MemberPage(
 
                         val activeMember = member
                         if (activeMember == null) {
-                            InlineProfileSetup(community.accountPhoto, run) { alias, city, country, photo ->
+                            val actionLabel = if (plus && subscribeIntent != null) "Continue to Google Play" else "Continue"
+                            InlineProfileSetup(community.accountPhoto, community.accountAlias, actionLabel, run) { alias, city, country, photo ->
                                 run {
                                     community.profile(alias, city, country, photo)
                                     notify("Profile saved.")
                                 }
                             }
                         } else if (plus) {
-                            Plus(app, activeMember, now, bibleVersion, tradition, run, notify)
+                            Plus(app, activeMember, now, bibleVersion, tradition, run, notify, subscribeIntent, onIntentUsed)
                         } else {
                             Wall(app, owner, now, activeMember.plusUntil > now, activeMember.moderator, run, notify)
                         }
@@ -802,8 +890,11 @@ private fun PhotoChooser(
 }
 
 @Composable
-private fun InlineProfileSetup(accountPhoto: String?, run: RunAction, save: (String, String, String, String) -> Unit) {
-    var alias by rememberSaveable { mutableStateOf("") }
+private fun InlineProfileSetup(
+    accountPhoto: String?, suggestedName: String, actionLabel: String, run: RunAction,
+    save: (String, String, String, String) -> Unit
+) {
+    var alias by rememberSaveable { mutableStateOf(suggestedName) }
     var city by rememberSaveable { mutableStateOf("") }
     var country by rememberSaveable { mutableStateOf("") }
     var share by rememberSaveable { mutableStateOf(false) }
@@ -822,7 +913,7 @@ private fun InlineProfileSetup(accountPhoto: String?, run: RunAction, save: (Str
             Field(country, { country = it }, "Country", 60, error = if (tried && country.isBlank()) "Enter your country." else null)
             Field(city, { city = it }, "Town or city (optional)", 60)
         }
-        Action("Continue", icon = Icons.Filled.PersonAdd) {
+        Action(actionLabel, icon = Icons.Filled.PersonAdd) {
             if (alias.isBlank() || (share && country.isBlank())) tried = true
             else save(alias.trim(), if (share) city.trim() else "", if (share) country.trim() else "", photo)
         }
@@ -1027,6 +1118,15 @@ private fun Wall(
     val peopleByPost = remember(previews, supporter) {
         if (supporter) previews.groupBy({ it.post }, { AvatarPerson(it.name, it.photo) }) else emptyMap()
     }
+    val seenPrefs = remember(app) { app.getSharedPreferences("preferences", 0) }
+    val seenKey = "prayersSeen:$owner"
+    val prayerTotal = remember(allPosts) {
+        allPosts.filter { it.mine && it.kind == "prayer" && it.status == "Published" }.sumOf { it.prayerCount }
+    }
+    val seenOnOpen = remember(owner) { seenPrefs.getInt(seenKey, -1) }
+    val latestTotal by rememberUpdatedState(prayerTotal)
+    // Posts load after the first frame, so a zero total is never saved as "seen".
+    DisposableEffect(owner) { onDispose { if (latestTotal > 0) seenPrefs.edit().putInt(seenKey, latestTotal).apply() } }
     val communityCard: @Composable (WallPost) -> Unit = { post ->
         if (testimonies) TestimonyCard(
             post = post,
@@ -1044,7 +1144,13 @@ private fun Wall(
             prayed = post.id in prayedIds,
             people = peopleByPost[post.id].orEmpty(),
             supporter = supporter,
-            pray = { run { community.pray(post.id) } },
+            pray = {
+                run {
+                    community.pray(post.id)
+                    app.practice.record(LocalDate.now())
+                    notify("Thank you for praying.")
+                }
+            },
             unpray = { run { community.unpray(post.id) } },
             report = { report = post.id },
             onDelete = if (moderator) ({ deleting = DeleteRequest(post.id, true) }) else null,
@@ -1073,6 +1179,7 @@ private fun Wall(
 
     Column(verticalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)) {
         WallSwitch(section) { section = it; filter = "All" }
+        if (!testimonies && prayerTotal > 0) PrayedForYou(prayerTotal, if (seenOnOpen < 0) 0 else (prayerTotal - seenOnOpen).coerceAtLeast(0))
         Action(if (testimonies) "Share testimony" else "Request prayer", icon = Icons.Filled.Add) { create = true }
         Row(horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)) {
             FilterChip(filter == "All", { filter = "All" }, label = { Text("All") })
@@ -1657,7 +1764,9 @@ private fun Plus(
     bibleVersion: BibleVersion,
     tradition: Tradition,
     run: RunAction,
-    notify: suspend (String) -> Unit
+    notify: suspend (String) -> Unit,
+    subscribeIntent: String?,
+    onIntentUsed: () -> Unit
 ) {
     val context = LocalContext.current
     val activity = LocalActivity.current
@@ -1696,24 +1805,26 @@ private fun Plus(
     val selectedJourney = remember(journeyTitle, orderedJourneys) {
         orderedJourneys.find { it.title == journeyTitle } ?: orderedJourneys.first()
     }
-    val practiceDays = remember(progressVersion, member.uid) {
-        val prefix = "${member.uid}:practice:"
-        planPrefs.all.keys.filter { it.startsWith(prefix) }
-            .mapNotNull { runCatching { LocalDate.parse(it.removePrefix(prefix)) }.getOrNull() }.toSet()
-    }
+    val practiceDays by app.practice.days.collectAsStateWithLifecycle()
     val wall by remember(member.uid) { app.database.store().wall(member.uid) }.collectAsStateWithLifecycle(emptyList())
     val previews by remember(member.uid) { app.database.store().previews(member.uid) }.collectAsStateWithLifecycle(emptyList())
-    val circlePosts = remember(wall) { wall.filter { it.mine && it.status == "Published" } }
+    val circlePosts = remember(wall) { wall.filter { it.mine && it.status == "Published" && it.kind == "prayer" } }
+    val circleTestimonies = remember(wall) { wall.filter { it.mine && it.status == "Published" && it.kind == "testimony" } }
     val circlePeople = remember(previews) { previews.groupBy({ it.post }, { AvatarPerson(it.name, it.photo) }) }
     var circleDialog by remember { mutableStateOf<String?>(null) }
     val currentYear = remember(now) { Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).year }
     val reviewYears = remember(journalEntries, currentYear) {
-        (journalEntries.map { Instant.ofEpochMilli(it.updated).atZone(ZoneId.systemDefault()).year } + currentYear)
+        (journalEntries.map { Instant.ofEpochMilli(it.created).atZone(ZoneId.systemDefault()).year } + currentYear)
             .distinct()
             .sortedDescending()
     }
     var selectedYear by rememberSaveable { mutableIntStateOf(currentYear) }
-    val review = remember(journalEntries, selectedYear) { Content.faithfulnessReview(journalEntries, selectedYear) }
+    val review = remember(journalEntries, selectedYear, practiceDays, doneByJourney, wall, today) {
+        Content.faithfulnessReview(
+            journalEntries, selectedYear,
+            practiced = practiceDays, journeyProgress = doneByJourney.values, wall = wall, today = today
+        )
+    }
     val target = LocalSupporterSection.current
     val sections = remember { SupporterSection.entries.associateWith { BringIntoViewRequester() } }
     LaunchedEffect(target, active) {
@@ -1749,9 +1860,7 @@ private fun Plus(
             offer = loaded
             val offers = loaded.baseOffers()
             if (selectedOfferToken == null || offers.none { it.offerToken == selectedOfferToken }) {
-                selectedOfferToken = offers.firstOrNull {
-                    it.pricingPhases.pricingPhaseList.lastOrNull()?.billingPeriod == "P1Y"
-                }?.offerToken ?: offers.firstOrNull()?.offerToken
+                selectedOfferToken = offers.preferred(null)?.offerToken
             }
         } catch (e: Exception) {
             offerError = e.message ?: "Could not load Google Play pricing right now."
@@ -1767,6 +1876,22 @@ private fun Plus(
         }
     }
 
+    // A plan chosen before sign-in opens Google Play as soon as the account is ready.
+    LaunchedEffect(offer, subscribeIntent, active) {
+        val intent = subscribeIntent ?: return@LaunchedEffect
+        val loaded = offer
+        val currentActivity = activity
+        if (active) onIntentUsed()
+        else if (loaded != null && currentActivity != null) {
+            onIntentUsed()
+            val token = loaded.baseOffers().firstOrNull { it.period() == intent }?.offerToken
+            if (token != null) {
+                selectedOfferToken = token
+                run { play.purchase(currentActivity, loaded, member.uid, token) }
+            }
+        }
+    }
+
     if (!active) {
         SupporterPitch(tradition)
         Panel("Choose your plan") {
@@ -1775,51 +1900,7 @@ private fun Plus(
             when {
                 billingBusy && item == null -> Text("Loading plans from Google Play...", color = FlourishTokens.TextSecondary)
                 offers.isNotEmpty() -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)
-                    ) {
-                        offers.forEach { planOffer ->
-                            val pricing = planOffer.pricingPhases.pricingPhaseList.lastOrNull()
-                            val period = billingPeriod(pricing?.billingPeriod.orEmpty())
-                            val selected = planOffer.offerToken == selectedOfferToken
-                            Surface(
-                                onClick = { selectedOfferToken = planOffer.offerToken },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(FlourishTokens.Radius.Medium),
-                                color = FlourishTokens.SurfacePage,
-                                border = BorderStroke(
-                                    if (selected) 2.dp else 1.dp,
-                                    if (selected) FlourishTokens.Primary else FlourishTokens.BorderInput
-                                )
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(FlourishTokens.Spacing.Small),
-                                    verticalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.XSmall)
-                                ) {
-                                    Text(
-                                        if (period == "year") "Annual" else "Monthly",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = if (selected) FlourishTokens.Primary else FlourishTokens.TextPrimary
-                                    )
-                                    Text(
-                                        pricing?.formattedPrice.orEmpty(),
-                                        style = MaterialTheme.typography.titleMedium
-                                    )
-                                    Text(
-                                        "per $period",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = FlourishTokens.TextSecondary
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    Text(
-                        "Renews automatically through Google Play until canceled.",
-                        color = FlourishTokens.TextSecondary,
-                        style = MaterialTheme.typography.bodySmall
-                    )
+                    PlanChoices(offers, selectedOfferToken) { selectedOfferToken = it }
                     Action(
                         "Become a Supporter",
                         !billingBusy && selectedOfferToken != null && activity != null,
@@ -1875,9 +1956,9 @@ private fun Plus(
                         val startKey = "${member.uid}:${selectedJourney.title}:start"
                         planPrefs.edit().apply {
                             putBoolean("${member.uid}:${selectedJourney.title}:$safeDay", checked)
-                            if (checked) putBoolean("${member.uid}:practice:$today", true)
                             if (checked && !planPrefs.contains(startKey)) putString(startKey, today.toString())
                         }.apply()
+                        if (checked) app.practice.record(today)
                         progressVersion++
                     }
                 )
@@ -1897,7 +1978,7 @@ private fun Plus(
                 .coerceAtMost(unlockedByJourney.getValue(journey.title) - 1)
         }
         Box(Modifier.bringIntoViewRequester(sections.getValue(SupporterSection.Circle))) {
-            PrayerCirclePanel(circlePosts, circlePeople) { circleDialog = it }
+            PrayerCirclePanel(circlePosts, circleTestimonies, circlePeople) { circleDialog = it }
         }
         Box(Modifier.bringIntoViewRequester(sections.getValue(SupporterSection.Review))) {
             FaithfulnessPanel(review, reviewYears, selectedYear) { selectedYear = it }
@@ -2008,31 +2089,29 @@ internal fun SupportFlourishCard(
     var gifts by remember { mutableStateOf<Map<String, ProductDetails>>(emptyMap()) }
     var busy by remember { mutableStateOf(false) }
 
-    suspend fun processGifts(purchases: List<Purchase>, playClient: Play) {
+    suspend fun processGifts(purchases: List<Purchase>, playClient: Play, announcePending: Boolean = true) {
         val relevant = purchases.filter {
             Play.SPONSOR_PRODUCT in it.products || Play.SUPPORT_PRODUCT in it.products
         }
         for (purchase in relevant) {
             if (purchase.purchaseState == Purchase.PurchaseState.PENDING) {
-                notify("Gift purchase pending in Google Play.")
+                if (announcePending) notify("Gift purchase pending in Google Play.")
                 continue
             }
             if (purchase.purchaseState != Purchase.PurchaseState.PURCHASED) continue
             val productId = purchase.products.firstOrNull {
                 it == Play.SPONSOR_PRODUCT || it == Play.SUPPORT_PRODUCT
             } ?: continue
-            if (community.uid != null) {
+            if (productId == Play.SUPPORT_PRODUCT && community.uid == null) {
+                playClient.consume(purchase.purchaseToken)
+                notify("Thank you for supporting Flourish.")
+            } else {
                 val result = community.verifyGift(productId, purchase.purchaseToken)
                 if (productId == Play.SPONSOR_PRODUCT) {
                     notify("Thank you. You sponsored a month of Supporter (${result.poolAvailable} now in the community pool).")
                 } else {
                     notify("Thank you for supporting Flourish.")
                 }
-            } else if (productId == Play.SUPPORT_PRODUCT) {
-                playClient.consume(purchase.purchaseToken)
-                notify("Thank you for supporting Flourish.")
-            } else {
-                notify("Sign in on the Wall tab to finish adding your sponsored month to the pool.")
             }
         }
     }
@@ -2054,6 +2133,8 @@ internal fun SupportFlourishCard(
     LaunchedEffect(play) {
         if (play != null) {
             try { gifts = play.giftOffers() } catch (_: Exception) {}
+            // Finish gifts that were paid for but not recorded, for example after losing connection.
+            try { processGifts(play.ownedGifts(), play, announcePending = false) } catch (_: Exception) {}
         }
     }
 
@@ -2083,8 +2164,8 @@ internal fun SupportFlourishCard(
         OutlinedButton(
             onClick = {
                 run {
-                    if (community.uid == null) {
-                        notify("Sign in on the Wall tab to sponsor a month in the community pool.")
+                    if (!community.enabled) {
+                        notify("Sponsoring a month is not available in this build.")
                         return@run
                     }
                     busy = true
@@ -2117,6 +2198,58 @@ internal fun SupportFlourishCard(
             }
         }
     }
+}
+
+private fun ProductDetails.SubscriptionOfferDetails.period() =
+    pricingPhases.pricingPhaseList.lastOrNull()?.billingPeriod.orEmpty()
+
+private fun List<ProductDetails.SubscriptionOfferDetails>.preferred(token: String?) =
+    firstOrNull { it.offerToken == token } ?: firstOrNull { it.period() == "P1Y" } ?: firstOrNull()
+
+@Composable
+private fun PlanChoices(
+    offers: List<ProductDetails.SubscriptionOfferDetails>,
+    selectedToken: String?,
+    onSelect: (String) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)
+    ) {
+        offers.forEach { planOffer ->
+            val pricing = planOffer.pricingPhases.pricingPhaseList.lastOrNull()
+            val period = billingPeriod(planOffer.period())
+            val selected = planOffer.offerToken == selectedToken
+            Surface(
+                onClick = { onSelect(planOffer.offerToken) },
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(FlourishTokens.Radius.Medium),
+                color = FlourishTokens.SurfacePage,
+                border = BorderStroke(
+                    if (selected) 2.dp else 1.dp,
+                    if (selected) FlourishTokens.Primary else FlourishTokens.BorderInput
+                )
+            ) {
+                Column(
+                    modifier = Modifier.padding(FlourishTokens.Spacing.Small),
+                    verticalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.XSmall)
+                ) {
+                    Text(
+                        if (period == "year") "Annual" else "Monthly",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (selected) FlourishTokens.Primary else FlourishTokens.TextPrimary
+                    )
+                    Text(pricing?.formattedPrice.orEmpty(), style = MaterialTheme.typography.titleMedium)
+                    Text("per $period", style = MaterialTheme.typography.bodySmall, color = FlourishTokens.TextSecondary)
+                }
+            }
+        }
+    }
+    Text(
+        "Renews automatically through Google Play until canceled.",
+        color = FlourishTokens.TextSecondary,
+        style = MaterialTheme.typography.bodySmall
+    )
 }
 
 private fun billingPeriod(period: String): String = when (period) {

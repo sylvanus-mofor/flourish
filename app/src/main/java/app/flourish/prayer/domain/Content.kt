@@ -1,20 +1,26 @@
 package app.flourish.prayer.domain
 
 import app.flourish.prayer.data.Journal
+import app.flourish.prayer.data.WallPost
+import java.text.Normalizer
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.TextStyle
 import java.time.temporal.ChronoUnit
+import java.time.temporal.IsoFields
 import java.util.Locale
+
+/** [days] counts practiced days only. [restDay] is true while a missed yesterday is covered by that week's grace day. */
+data class Streak(val days: Int, val restDay: Boolean = false)
 
 data class Passage(val book: String, val chapter: Int, val first: Int, val last: Int = first)
 data class Reflection(val title: String, val scripture: Passage, val thought: String, val prayer: String)
 enum class Tradition(val title: String) {
     Shared("Shared Christian"), Catholic("Catholic"), Protestant("Protestant"), Charismatic("Charismatic")
 }
-data class Prayer(val title: String, val text: String, val tradition: Tradition = Tradition.Shared)
+data class Prayer(val title: String, val text: String)
 data class GuidedJourney(
     val title: String,
     val subtitle: String,
@@ -30,7 +36,16 @@ data class FaithfulnessReview(
     val busiestMonth: String?,
     val answeredHighlights: List<Journal>,
     val reflectionPrompt: String,
-    val monthlyCounts: List<Int> = List(12) { 0 }
+    val monthlyCounts: List<Int> = List(12) { 0 },
+    val daysPracticed: Int = 0,
+    val longestStreak: Int = 0,
+    /** Null for past years, where a running streak has no meaning. */
+    val currentStreak: Int? = null,
+    val journeysFinished: Int = 0,
+    val journeyDaysDone: Int = 0,
+    val requestsShared: Int = 0,
+    val prayersReceived: Int = 0,
+    val testimoniesShared: Int = 0
 )
 
 object ThanksgivingPolicy {
@@ -60,45 +75,58 @@ object Content {
         Reflection("Hope for the road", Passage("ROM", 15, 13), "Hope is not a demand to feel cheerful. It is permission to trust that God has not finished the story.", "God of hope, guide me through the next step. Amen.")
     )
 
-    fun devotional(day: LocalDate) = devotionals[Math.floorMod(day.toEpochDay(), devotionals.size.toLong()).toInt()]
-
     fun defaultMoment(time: LocalTime) = when (time.hour) {
         in 5..11 -> "Morning"
         in 12..19 -> "Afternoon"
         else -> "Bedtime"
     }
 
-    val moments = linkedMapOf(
-        "Morning" to listOf(
-            Prayer("Begin in peace", "Lord, thank you for this day. Make me patient, attentive and ready to serve. Amen."),
-            Prayer("An offering", "Jesus, I offer you my prayers, work and joys today. Teach me to love as you love. Amen.", Tradition.Catholic),
-            Prayer("Led by the Spirit", "Holy Spirit, guide my words and choices. Give me courage to follow Jesus today. Amen.", Tradition.Charismatic)
-        ),
-        "Afternoon" to listOf(
-            Prayer("A moment to pause", "Lord, help me notice what needs my care and let go of what can wait. Amen."),
-            Prayer("Strength for what remains", "Jesus, renew my patience for the work and conversations still ahead. Amen.")
-        ),
-        "Before meals" to listOf(
-            Prayer("Give thanks", "God, thank you for this food and the people who prepared it. Remember those who are hungry and show us how to help. Amen."),
-            Prayer("Bless this meal", "Bless us, O Lord, and these gifts we receive from your goodness, through Christ our Lord. Amen.", Tradition.Catholic)
-        ),
-        "After meals" to listOf(
-            Prayer("Receive with gratitude", "Father, thank you for feeding us. Let the strength we received become kindness and service. Amen."),
-            Prayer("Give freely", "Lord Jesus, thank you for your provision. Teach us to share generously with our neighbors. Amen.", Tradition.Protestant)
-        ),
-        "Bedtime" to listOf(
-            Prayer("Rest in God's care", "Lord, thank you for what was good today. Forgive what I did wrong and hold what I cannot fix tonight. Amen."),
-            Prayer("Keep watch", "Jesus, be near to all who cannot rest. Into your hands I place my worries and my sleep. Amen.", Tradition.Catholic),
-            Prayer("Peace tonight", "Holy Spirit, quiet my thoughts and fill this home with peace. In Jesus' name, amen.", Tradition.Charismatic)
+    /** Each moment has a pool of prayers per tradition. */
+    val moments: Map<String, Map<Tradition, List<Prayer>>> = sharedMoments.keys.associateWith { moment ->
+        mapOf(
+            Tradition.Shared to sharedMoments.getValue(moment),
+            Tradition.Catholic to catholicMoments.getValue(moment),
+            Tradition.Protestant to protestantMoments.getValue(moment),
+            Tradition.Charismatic to charismaticMoments.getValue(moment)
         )
-    )
+    }
+
+    /** One prayer per day, rotating through the pool for the moment and tradition. */
+    fun prayer(moment: String, tradition: Tradition, day: LocalDate): Prayer {
+        val pool = moments.getValue(moment).getValue(tradition)
+        return pool[Math.floorMod(day.toEpochDay(), pool.size.toLong()).toInt()]
+    }
 
     private data class Topic(
         val title: String,
         val readings: List<Reflection>,
         val extraPassages: List<Passage>,
         val keywords: Set<String>
-    )
+    ) {
+        // Keywords may be single words or short phrases; both are compared as stemmed word sequences
+        val stemmedKeywords: Map<String, Int> = keywords.map(::stemPhrase).filter(String::isNotEmpty)
+            .associateWith { it.count { c -> c == ' ' } + 1 }
+    }
+
+    private fun stem(word: String): String {
+        var s = word
+        fun strip(suffix: String, replacement: String = ""): Boolean {
+            if (!s.endsWith(suffix) || s.length - suffix.length < 3) return false
+            s = s.dropLast(suffix.length) + replacement
+            return true
+        }
+        if (!strip("ies", "y") && !strip("es") && !s.endsWith("ss")) strip("s")
+        val inflected = strip("ing") || strip("ed")
+        if (inflected && s.length > 3 && s.last() == s[s.length - 2] && s.last() !in "lsz") s = s.dropLast(1)
+        strip("e")
+        if (s.length >= 3 && s.endsWith("y")) s = s.dropLast(1) + "i"
+        return s
+    }
+
+    private fun stemPhrase(text: String): String {
+        val plain = Normalizer.normalize(text.lowercase(), Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
+        return Regex("[\\p{L}]+").findAll(plain).joinToString(" ") { stem(it.value) }
+    }
 
     private val topics = listOf(
         Topic(
@@ -110,7 +138,12 @@ object Content {
                 Reflection("Anxiety", Passage("PSA", 94, 19), "When thoughts race and multiply, you do not have to untangle every one tonight. Let God's comfort meet you right in the middle of the noise.", "Father, quiet my racing thoughts and give me steadiness. Amen.")
             ),
             extraPassages = listOf(Passage("MAT", 6, 25, 27), Passage("PSA", 55, 22), Passage("JHN", 14, 27)),
-            keywords = setOf("anxious", "anxiety", "worry", "panic", "fear", "nervous", "overwhelmed")
+            keywords = setOf(
+                "anxious", "anxiety", "worry", "panic", "panicking", "fear", "nervous", "overwhelmed", "afraid", "scared",
+                "terrified", "dread", "uneasy", "restless", "insomnia", "sleepless", "uncertain", "uncertainty",
+                "unsettled", "troubled", "can't sleep", "cannot sleep", "racing thoughts", "on edge", "what if", "frightened", "tension", "tense", "nerves", "apprehensive",
+                "overthinking", "paranoid", "freaking out", "mind racing", "worst case", "sleepless nights"
+            )
         ),
         Topic(
             title = "Grief",
@@ -121,7 +154,15 @@ object Content {
                 Reflection("Grief", Passage("REV", 21, 4), "Loss feels heavy because love is real. Hold both your grief today and the promise that sorrow will not have the final word.", "Lord, carry my grief today and keep my hope alive. Amen.")
             ),
             extraPassages = listOf(Passage("PSA", 147, 3), Passage("JHN", 11, 33, 35), Passage("ISA", 53, 3, 4)),
-            keywords = setOf("grief", "loss", "mourning", "bereaved", "death", "sorrow")
+            keywords = setOf(
+                "grief", "grieve", "loss", "mourning", "mourn", "bereaved", "bereavement", "death", "sorrow", "died", "dies",
+                "dying", "funeral", "widow", "widowed", "deceased", "miscarriage", "heartbroken", "heartbreak", "sad",
+                "sadness", "tears", "crying", "passed away", "lost my mom", "lost my dad", "lost my mother",
+                "lost my father", "lost my husband", "lost my wife", "lost my son", "lost my daughter",
+                "lost my friend", "lost a loved one", "loved one", "depressed", "depression", "hopeless", "despair",
+                "brokenhearted", "heartache", "devastated", "bereft", "burial", "cemetery", "memorial", "condolences",
+                "breakup", "break up", "broke up", "my ex", "missing him", "missing her", "missing them", "passed on"
+            )
         ),
         Topic(
             title = "Marriage",
@@ -132,7 +173,12 @@ object Content {
                 Reflection("Marriage", Passage("ECC", 4, 9, 10), "Remember that you are on the same side. Ask what burden your spouse is carrying right now and how you can help.", "God, strengthen our bond and help us lift each other up. Amen.")
             ),
             extraPassages = listOf(Passage("PRO", 15, 1), Passage("EPH", 4, 32), Passage("1PE", 4, 8)),
-            keywords = setOf("marriage", "spouse", "husband", "wife", "partner")
+            keywords = setOf(
+                "marriage", "marry", "spouse", "husband", "wife", "wives", "partner", "divorce", "separation", "separated",
+                "relationship", "couple", "argument", "arguing", "marital", "infidelity", "unfaithful", "reconcile",
+                "reconciliation", "anniversary", "boyfriend", "girlfriend", "dating", "cheating", "affair", "in laws",
+                "newly married"
+            )
         ),
         Topic(
             title = "Work stress",
@@ -143,7 +189,12 @@ object Content {
                 Reflection("Work stress", Passage("PSA", 127, 2), "Overworking cannot secure what only God can provide. Give yourself permission to stop when the day's work is done.", "Father, help me trust you enough to rest when I need to. Amen.")
             ),
             extraPassages = listOf(Passage("EXO", 33, 14), Passage("PRO", 16, 3), Passage("ISA", 40, 31)),
-            keywords = setOf("work", "job", "burnout", "overworked", "stress", "career", "deadline")
+            keywords = setOf(
+                "work", "job", "burnout", "burnt out", "overworked", "overwork", "stress", "career", "deadline", "boss",
+                "coworker", "colleague", "workload", "overtime", "office", "manager", "exhausted",
+                "exhaustion", "pressure", "busy", "employer", "workplace", "shift", "burned out", "burn out", "workaholic", "long hours", "supervisor", "client", "customer",
+                "business", "startup", "entrepreneur", "micromanaging", "toxic workplace", "unappreciated"
+            )
         ),
         Topic(
             title = "Spiritual dryness",
@@ -154,7 +205,30 @@ object Content {
                 Reflection("Spiritual dryness", Passage("HEB", 13, 5), "God's nearness does not depend on how emotional your prayer feels. Rest in the promise that you are not abandoned.", "Christ, anchor me in your faithfulness when my feelings fade. Amen.")
             ),
             extraPassages = listOf(Passage("PSA", 143, 6, 8), Passage("JAS", 4, 8), Passage("LAM", 3, 25, 26)),
-            keywords = setOf("dryness", "doubt", "distant", "faith", "numb", "empty")
+            keywords = setOf(
+                "dryness", "dry", "doubt", "distant", "distance", "faith", "numb", "empty", "lukewarm", "wilderness",
+                "disconnected", "stagnant", "apathy", "apathetic", "unmotivated", "discouraged", "discouragement",
+                "silence", "silent", "far from god", "can't pray", "cannot pray", "can't feel god", "lost faith", "losing faith", "faith crisis", "backslide",
+                "backsliding", "prayer life", "unanswered", "feel nothing", "feeling nothing", "dry season", "hardened",
+                "where is god", "god is silent", "bored", "going through the motions", "no motivation", "struggling to pray"
+            )
+        ),
+        Topic(
+            title = "Temptation",
+            readings = listOf(
+                Reflection("Temptation", Passage("1CO", 10, 13), "Temptation is common and God stays faithful in the middle of it. Look for the way out he provides, such as leaving the room, putting the device down or calling someone you trust.", "Lord, show me the way out and give me the strength to take it. Amen."),
+                Reflection("Temptation", Passage("HEB", 4, 15, 16), "Jesus understands being tempted and does not meet you with disgust. Come to him now, before or after a struggle, and ask for mercy and help.", "Jesus, you know how hard this is. Give me mercy and grace in this moment. Amen."),
+                Reflection("Temptation", Passage("MAT", 26, 41), "Willpower alone wears thin. Pray early, stay honest about your weak points and put a simple safeguard in place today.", "Lord, my spirit is willing and my body is weak. Keep me alert and steady. Amen."),
+                Reflection("Temptation", Passage("1JN", 1, 9), "Falling does not end your story. Confess plainly, receive forgiveness and tell one trusted person so you do not carry it in secret.", "Father, I bring this to you without hiding. Forgive me, cleanse me and help me begin again. Amen.")
+            ),
+            extraPassages = listOf(Passage("2TI", 2, 22), Passage("PSA", 119, 9, 11), Passage("ROM", 6, 12, 14)),
+            keywords = setOf(
+                "temptation", "tempted", "lust", "lustful", "porn", "pornography", "fornication", "masturbation",
+                "masturbate", "sexual sin", "sexual immorality", "sexual temptation", "impure", "impurity", "purity",
+                "adultery", "premarital sex", "sex outside marriage", "sex addiction", "sexual addiction", "hookup",
+                "sleeping around", "sin", "sinful", "sinning", "stronghold", "bondage", "accountability", "urge", "craving",
+                "relapse", "gambling", "keep falling", "fell again", "gave in", "give in"
+            )
         ),
         Topic(
             title = "Gratitude",
@@ -165,7 +239,12 @@ object Content {
                 Reflection("Gratitude", Passage("JAS", 1, 17), "Notice three small mercies around you right now: light, breath, shelter or friendship.", "Father, thank you for every good gift you have placed in my day. Amen.")
             ),
             extraPassages = listOf(Passage("PSA", 100, 4, 5), Passage("PSA", 118, 24), Passage("1CH", 16, 34)),
-            keywords = setOf("grateful", "gratitude", "thankful", "joy", "blessed")
+            keywords = setOf(
+                "grateful", "gratitude", "thankful", "thank", "thanks", "thanksgiving", "joy", "joyful", "blessed", "blessing",
+                "appreciate", "appreciation", "praise", "celebrate", "celebration", "happy", "glad", "answered prayer", "rejoice", "delighted", "thrilled",
+                "miracle", "good news", "breakthrough", "testimony", "victory", "contentment", "worship", "promotion",
+                "god is good"
+            )
         ),
         Topic(
             title = "Healing",
@@ -176,7 +255,14 @@ object Content {
                 Reflection("Healing", Passage("ISA", 40, 29), "When your energy runs low, ask for just enough strength for this hour rather than the whole month.", "Father, renew my strength and grant me peace as I recover. Amen.")
             ),
             extraPassages = listOf(Passage("PSA", 30, 2), Passage("JAS", 5, 14, 15), Passage("2CO", 12, 9)),
-            keywords = setOf("healing", "illness", "sick", "pain", "recovery", "health")
+            keywords = setOf(
+                "healing", "illness", "sick", "sickness", "pain", "painful", "recovery", "recover", "health", "disease",
+                "cancer", "surgery", "hospital", "injury", "injured", "chronic", "diagnosis", "treatment", "medical",
+                "medication", "unwell", "chemo", "chemotherapy", "ill", "fever", "infection", "ache", "diagnosed", "tumor", "tumour", "dialysis", "stroke", "heart attack", "covid",
+                "flu", "virus", "migraine", "arthritis", "diabetes", "operation", "accident", "disability", "get well",
+                "feel better", "rehab", "addiction", "addicted", "sober", "sobriety", "mental health", "counseling",
+                "counselling", "fatigue", "transplant"
+            )
         ),
         Topic(
             title = "Wedding",
@@ -187,7 +273,12 @@ object Content {
                 Reflection("Wedding", Passage("ROM", 12, 9, 10), "A good marriage begins with honor, sincerity and small kindnesses repeated over time. Choose one way to put the other first today.", "Father, teach us to love without pretending and to honor each other. Amen.")
             ),
             extraPassages = listOf(Passage("PSA", 127, 1), Passage("PRO", 18, 22), Passage("1JN", 4, 12)),
-            keywords = setOf("wedding", "engaged", "engagement", "fiance", "fiancee", "bride", "groom", "newlywed")
+            keywords = setOf(
+                "wedding", "wed", "engaged", "engagement", "fiance", "fiancee", "bride", "groom", "newlywed", "bridal",
+                "bridesmaid", "groomsman", "reception", "honeymoon", "vows", "ceremony", "nuptials", "getting married",
+                "get married", "getting engaged", "propose", "proposal", "bachelorette", "bachelor party", "best man",
+                "maid of honor", "officiant", "wedding planning", "save the date", "marrying", "will marry"
+            )
         ),
         Topic(
             title = "Childbirth",
@@ -198,7 +289,13 @@ object Content {
                 Reflection("Childbirth", Passage("1SA", 1, 27), "Whether the child came easily or after long waiting, this is a gift to receive with thanks. Dedicate the days ahead to God.", "Father, thank you for this child. Help us raise them in your love. Amen.")
             ),
             extraPassages = listOf(Passage("PSA", 22, 9, 10), Passage("ISA", 40, 11), Passage("PSA", 121, 7, 8)),
-            keywords = setOf("childbirth", "pregnant", "pregnancy", "labor", "delivery", "baby", "newborn", "birth", "expecting")
+            keywords = setOf(
+                "childbirth", "pregnant", "pregnancy", "labor", "delivery", "baby", "newborn", "birth", "expecting",
+                "maternity", "midwife", "contractions", "c-section", "cesarean", "due date", "giving birth", "new baby",
+                "ultrasound", "prenatal", "postpartum", "expectant", "mom to be", "baby shower", "nursery", "epidural", "doula",
+                "breastfeeding", "going into labor", "c section", "conceive", "conception", "fertility", "infertility", "ivf",
+                "trying for a baby", "birthing", "infant"
+            )
         ),
         Topic(
             title = "Homecoming",
@@ -209,7 +306,11 @@ object Content {
                 Reflection("Homecoming", Passage("NUM", 6, 24, 26), "Coming home can bring change, tiredness and adjustment. Speak a blessing over the people and places you return to.", "Lord, bless us and keep us and give us peace as we settle together. Amen.")
             ),
             extraPassages = listOf(Passage("PSA", 122, 1), Passage("LUK", 15, 24), Passage("PSA", 107, 30)),
-            keywords = setOf("homecoming", "reunion", "returning", "returned", "deployment", "deployed")
+            keywords = setOf(
+                "homecoming", "reunion", "returning", "deployment", "deploy", "welcome home", "coming home",
+                "come home", "back home", "home from", "reunite", "reunited", "military", "soldier", "homesick", "safe return", "safely home", "home safely", "coming back", "come back",
+                "back from", "veteran", "visit home", "visiting family", "welcome back", "missed you"
+            )
         ),
         Topic(
             title = "New home",
@@ -220,7 +321,13 @@ object Content {
                 Reflection("New home", Passage("DEU", 31, 8), "Leaving the familiar can be unsettling. God goes ahead of you into every room and every new street.", "Lord, go before us and help us not to be afraid. Amen.")
             ),
             extraPassages = listOf(Passage("PRO", 24, 3, 4), Passage("PSA", 16, 5, 6), Passage("JOS", 1, 9)),
-            keywords = setOf("moving", "moved", "relocating", "relocation", "apartment", "house", "housewarming", "mortgage")
+            keywords = setOf(
+                "moving", "move", "relocating", "relocation", "relocate", "apartment", "house", "housewarming", "mortgage",
+                "new home", "new house", "new city", "new town", "landlord", "lease", "buying a home", "buying a house",
+                "homeowner", "packing", "movers", "housing", "homeless", "neighbor", "neighbour", "neighborhood", "condo",
+                "settle in", "unpacking", "renovation", "remodel", "house hunting", "new place", "new apartment",
+                "new neighborhood", "new area", "move in", "rental", "renting"
+            )
         ),
         Topic(
             title = "Travel",
@@ -231,7 +338,11 @@ object Content {
                 Reflection("Travel", Passage("PRO", 3, 5, 6), "A journey rarely goes exactly to plan. Ask for wisdom and flexibility along the way.", "Lord, direct my steps and help me trust you when plans change. Amen.")
             ),
             extraPassages = listOf(Passage("GEN", 28, 15), Passage("PSA", 32, 8), Passage("JOS", 1, 9)),
-            keywords = setOf("travel", "traveling", "travelling", "trip", "journey", "flight", "voyage", "pilgrimage")
+            keywords = setOf(
+                "travel", "trip", "journey", "flight", "voyage", "pilgrimage", "vacation", "holiday", "airport", "abroad",
+                "road trip", "mission trip", "overseas", "passport", "luggage", "cruise", "hiking", "camping", "visa", "immigration", "immigrate", "migrate", "fly",
+                "plane", "airline", "layover", "safe travels", "going away", "away from home", "getaway"
+            )
         ),
         Topic(
             title = "Job search",
@@ -242,7 +353,13 @@ object Content {
                 Reflection("Job search", Passage("MAT", 6, 31, 33), "Worry about provision is natural. Take one practical step today and trust that God knows what you need.", "Jesus, help me seek you first and trust you for what I need. Amen.")
             ),
             extraPassages = listOf(Passage("PRO", 16, 9), Passage("PSA", 32, 8), Passage("ISA", 40, 31)),
-            keywords = setOf("unemployed", "unemployment", "interview", "interviews", "jobless", "laid", "layoff", "hiring", "redundant")
+            keywords = setOf(
+                "unemployed", "unemployment", "interview", "jobless", "layoff", "laid off", "hiring", "hire", "redundant",
+                "redundancy", "resume", "cv", "job search", "job hunt", "job hunting", "looking for work", "looking for a job",
+                "lost my job", "need a job", "applying for jobs", "job application", "recruiter", "terminated", "got fired", "was fired", "been fired", "let go", "out of work", "between jobs",
+                "employment", "job loss", "made redundant", "job opening", "cover letter", "networking", "career change",
+                "change careers", "no job", "need work", "need employment"
+            )
         ),
         Topic(
             title = "Exams",
@@ -253,7 +370,12 @@ object Content {
                 Reflection("Exams", Passage("JHN", 14, 26), "Prepare well, then trust the Spirit to bring what you have learned back to mind.", "Holy Spirit, help me remember what I have studied. Amen.")
             ),
             extraPassages = listOf(Passage("PRO", 1, 7), Passage("PSA", 119, 105), Passage("ISA", 26, 3)),
-            keywords = setOf("exam", "exams", "finals", "studying", "school", "graduation", "semester")
+            keywords = setOf(
+                "exam", "finals", "study", "school", "graduation", "semester", "midterm", "quiz", "homework",
+                "college", "university", "student", "grades", "thesis", "assignment", "tuition", "classes", "gpa", "examination", "my test", "big test", "driving test", "entrance test", "essay",
+                "dissertation", "retake", "scholarship", "admission", "teacher", "professor", "lecture", "degree", "diploma",
+                "certification", "board exam", "failing class", "failed my", "pass my", "cramming", "revision", "grad school"
+            )
         ),
         Topic(
             title = "Finances",
@@ -264,7 +386,13 @@ object Content {
                 Reflection("Finances", Passage("2CO", 9, 8), "Even in tight seasons, God can provide enough for today and something to share. Take one small step toward a plan.", "Lord, provide for my household and give me wisdom with what I have. Amen.")
             ),
             extraPassages = listOf(Passage("PSA", 34, 10), Passage("HEB", 13, 5, 6), Passage("PSA", 37, 25)),
-            keywords = setOf("money", "debt", "bills", "financial", "finances", "finance", "rent", "broke", "poverty")
+            keywords = setOf(
+                "money", "debt", "bills", "financial", "finance", "rent", "broke", "poverty", "afford", "budget", "loan",
+                "savings", "income", "salary", "paycheck", "expenses", "bankruptcy", "credit card", "poor", "eviction",
+                "can't pay", "cannot pay", "struggling to pay", "owe", "creditor", "foreclosure", "tax", "wage", "payday",
+                "cash", "penniless", "groceries", "food bank", "tithe", "tithing", "stewardship", "payments", "investment",
+                "retirement", "pension", "inheritance", "insurance", "behind on", "living paycheck to paycheck"
+            )
         ),
         Topic(
             title = "Parenting",
@@ -275,7 +403,13 @@ object Content {
                 Reflection("Parenting", Passage("MAT", 19, 14), "Jesus welcomed children and still does. Bring your child's worries and your own to him.", "Jesus, bless my child and keep them close to you. Amen.")
             ),
             extraPassages = listOf(Passage("PSA", 127, 3), Passage("3JN", 1, 4), Passage("ISA", 54, 13)),
-            keywords = setOf("parenting", "parent", "parents", "child", "children", "kids", "toddler", "teenager", "teenagers", "son", "daughter")
+            keywords = setOf(
+                "parenting", "parent", "child", "children", "kid", "toddler", "teenager", "teen", "son", "daughter", "motherhood", "fatherhood",
+                                "grandchild", "grandchildren", "prodigal", "tantrum", "discipline", "homeschool", "single parent", "adolescent", "preteen", "tween", "stepchild", "stepson",
+                "stepdaughter", "foster", "adopt", "adoption", "custody", "coparent", "grandson", "granddaughter", "grandkids",
+                "daycare", "babysitter", "nanny", "bullying", "rebellious", "defiant", "teenage", "wayward", "raising kids",
+                "raising children", "raising a child"
+            )
         ),
         Topic(
             title = "Loneliness",
@@ -286,15 +420,37 @@ object Content {
                 Reflection("Loneliness", Passage("MAT", 28, 20), "Jesus promises his presence to the end of the age. Sit quietly and let that be enough for this moment.", "Jesus, be near to me now and make your presence known. Amen.")
             ),
             extraPassages = listOf(Passage("PSA", 27, 10), Passage("ISA", 49, 15), Passage("JHN", 14, 18)),
-            keywords = setOf("lonely", "loneliness", "alone", "isolated", "isolation")
+            keywords = setOf(
+                "lonely", "loneliness", "alone", "isolated", "isolation", "friendless", "no friends", "left out", "abandoned",
+                "forgotten", "unloved", "outcast", "new to town", "don't belong", "no one cares", "nobody cares", "lonesome", "by myself", "on my own", "all alone", "no one to talk to",
+                "unwanted", "rejected", "excluded", "ignored", "outsider", "misunderstood", "friendship", "need friends",
+                "make friends", "left behind", "have no one", "have nobody", "no one understands", "nobody understands"
+            )
         )
     )
     val categories = topics.map { it.title }
 
+    private val crisisPhrases = setOf(
+        "suicide", "suicidal", "kill myself", "end my life", "end it all", "take my own life", "want to die",
+        "wish i was dead", "wish i were dead", "better off dead", "don't want to live", "no reason to live",
+        "self harm", "self-harm", "harm myself", "hurt myself", "cut myself", "cutting myself", "overdose"
+    ).map(::stemPhrase)
+
+    // Runs on the device only; the text is never stored or sent
+    fun needsCrisisSupport(description: String): Boolean {
+        val text = " ${stemPhrase(description)} "
+        return crisisPhrases.any { text.contains(" $it ") }
+    }
+
     fun recommend(category: String?, description: String, offsets: Map<String, Int> = emptyMap()): List<Reflection> {
-        val words = Regex("[\\p{L}]+").findAll(description.lowercase()).map { it.value }.toSet()
+        val text = " ${stemPhrase(description)} "
         val selected = topics.firstOrNull { it.title == category }
-        val matches = topics.filter { it != selected && it.keywords.any(words::contains) }
+        // Longer phrase matches outrank single words; ties keep the topic list order
+        val matches = topics.filter { it != selected }
+            .map { topic -> topic to topic.stemmedKeywords.filterKeys { text.contains(" $it ") }.values.sum() }
+            .filter { it.second > 0 }
+            .sortedByDescending { it.second }
+            .map { it.first }
         return (listOfNotNull(selected) + matches).take(3).map { topic ->
             val index = Math.floorMod(offsets[topic.title] ?: 0, topic.readings.size)
             topic.readings[index]
@@ -418,13 +574,18 @@ object Content {
         if (tradition == Tradition.Shared) guidedJourneys
         else guidedJourneys.sortedBy { if (it.tradition == tradition) 0 else if (it.tradition == Tradition.Shared) 1 else 2 }
 
+    /** Journal and journey figures for [year]. Journey progress has no dates, so it covers all time. */
     fun faithfulnessReview(
         entries: List<Journal>,
         year: Int,
-        zoneId: ZoneId = ZoneId.systemDefault()
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        practiced: Set<LocalDate> = emptySet(),
+        journeyProgress: Collection<List<Boolean>> = emptyList(),
+        wall: List<WallPost> = emptyList(),
+        today: LocalDate = LocalDate.now(zoneId)
     ): FaithfulnessReview {
         val inYear = entries.filter {
-            Instant.ofEpochMilli(it.updated).atZone(zoneId).year == year
+            Instant.ofEpochMilli(it.created).atZone(zoneId).year == year
         }.sortedByDescending { it.updated }
         val answered = inYear.filter { it.answered }
         val themes = inYear
@@ -437,7 +598,7 @@ object Content {
             .take(5)
             .map { it.key to it.value }
         val busiestMonth = inYear
-            .groupingBy { Instant.ofEpochMilli(it.updated).atZone(zoneId).month }
+            .groupingBy { Instant.ofEpochMilli(it.created).atZone(zoneId).month }
             .eachCount()
             .maxByOrNull { it.value }
             ?.key
@@ -447,6 +608,11 @@ object Content {
             answered.isEmpty() -> "You brought ${inYear.size} honest ${if (inYear.size == 1) "prayer" else "prayers"} before God in $year. Keep watching for quiet faithfulness."
             else -> "In $year you recorded ${inYear.size} ${if (inYear.size == 1) "prayer" else "prayers"} and marked ${answered.size} answered. Pause to thank God for how he met you."
         }
+        val practicedInYear = practiced.filter { it.year == year }.toSet()
+        val shared = wall.filter {
+            it.mine && it.status == "Published" && Instant.ofEpochMilli(it.created).atZone(zoneId).year == year
+        }
+        val requests = shared.filter { it.kind == "prayer" }
         return FaithfulnessReview(
             year = year,
             totalEntries = inYear.size,
@@ -457,8 +623,16 @@ object Content {
             answeredHighlights = answered.take(5),
             reflectionPrompt = prompt,
             monthlyCounts = List(12) { month ->
-                inYear.count { Instant.ofEpochMilli(it.updated).atZone(zoneId).monthValue == month + 1 }
-            }
+                inYear.count { Instant.ofEpochMilli(it.created).atZone(zoneId).monthValue == month + 1 }
+            },
+            daysPracticed = practicedInYear.size,
+            longestStreak = longestStreak(practicedInYear),
+            currentStreak = if (year == today.year) streak(practiced, today) else null,
+            journeysFinished = journeyProgress.count { days -> days.isNotEmpty() && days.all { it } },
+            journeyDaysDone = journeyProgress.sumOf { days -> days.count { it } },
+            requestsShared = requests.size,
+            prayersReceived = requests.sumOf { it.prayerCount },
+            testimoniesShared = shared.count { it.kind == "testimony" }
         )
     }
 
@@ -485,15 +659,58 @@ object Content {
         return open.coerceIn(1, done.size.coerceAtLeast(1))
     }
 
-    /** Consecutive practice days ending today, or yesterday when today is not practiced yet. */
-    fun streak(practiced: Set<LocalDate>, today: LocalDate): Int {
+    private fun weekOf(day: LocalDate) = day.get(IsoFields.WEEK_BASED_YEAR) * 100 + day.get(IsoFields.WEEK_OF_WEEK_BASED_YEAR)
+
+    /**
+     * Consecutive practice days ending today, or yesterday when today is not practiced yet.
+     * One missed day per calendar week is forgiven when practice resumes the day before it.
+     */
+    fun streakState(practiced: Set<LocalDate>, today: LocalDate): Streak {
         var day = if (today in practiced) today else today.minusDays(1)
         var count = 0
-        while (day in practiced) {
-            count++
+        var restDay = false
+        val forgiven = mutableSetOf<Int>()
+        while (true) {
+            if (day in practiced) count++
+            else if (day.minusDays(1) in practiced && forgiven.add(weekOf(day))) {
+                if (today !in practiced && day == today.minusDays(1)) restDay = true
+            } else break
             day = day.minusDays(1)
         }
-        return count
+        return Streak(count, restDay)
+    }
+
+    fun streak(practiced: Set<LocalDate>, today: LocalDate): Int = streakState(practiced, today).days
+
+    /** The longest run of practice days, with the same weekly grace day as [streakState]. */
+    fun longestStreak(practiced: Set<LocalDate>): Int {
+        var longest = 0
+        var run = 0
+        var previous: LocalDate? = null
+        val forgiven = mutableSetOf<Int>()
+        practiced.sorted().forEach { day ->
+            val last = previous
+            run = when {
+                last == null -> 1
+                last.plusDays(1) == day -> run + 1
+                last.plusDays(2) == day && forgiven.add(weekOf(last.plusDays(1))) -> run + 1
+                else -> { forgiven.clear(); 1 }
+            }
+            longest = maxOf(longest, run)
+            previous = day
+        }
+        return longest
+    }
+
+    val streakMilestones = listOf(7, 30, 100)
+
+    /** The highest milestone newly reached by [streak], or null when none is beyond [celebrated]. */
+    fun milestoneReached(streak: Int, celebrated: Int): Int? = streakMilestones.lastOrNull { it <= streak && it > celebrated }
+
+    fun milestoneVerse(milestone: Int) = when {
+        milestone >= 100 -> Passage("PSA", 92, 12, 13)
+        milestone >= 30 -> Passage("GAL", 6, 9)
+        else -> Passage("LAM", 3, 22, 23)
     }
 
     /** Reflections matched on-device to the user's journal tags and unanswered prayers. */

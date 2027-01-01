@@ -2,7 +2,9 @@ package app.flourish.prayer
 
 import android.app.Application
 import app.flourish.prayer.data.Community
+import app.flourish.prayer.data.DevotionalStore
 import app.flourish.prayer.data.FlourishDatabase
+import app.flourish.prayer.data.Practice
 import app.flourish.prayer.data.Scripture
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
@@ -11,7 +13,9 @@ import com.google.firebase.auth.FirebaseAuth
 class FlourishApp : Application() {
     val database by lazy { FlourishDatabase.open(this) }
     val scripture by lazy { Scripture(this) }
+    val devotionals by lazy { DevotionalStore(this) }
     val community by lazy { Community(this, database) }
+    val practice by lazy { Practice(this) }
 
     override fun onCreate() {
         super.onCreate()

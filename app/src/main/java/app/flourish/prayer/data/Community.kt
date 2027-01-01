@@ -32,6 +32,7 @@ class Community(private val context: Context, private val db: FlourishDatabase) 
     val auth get() = if (enabled) FirebaseAuth.getInstance() else null
     val uid get() = auth?.currentUser?.takeIf { it.isEmailVerified }?.uid
     val accountPhoto get() = auth?.currentUser?.photoUrl?.toString()?.takeIf { it.startsWith("https://") }
+    val accountAlias get() = suggestedAlias(auth?.currentUser?.displayName)
 
     suspend fun call(name: String, data: Map<String, Any?> = emptyMap()): Map<*, *> {
         check(enabled) { "Community is not configured for this build." }
@@ -53,7 +54,6 @@ class Community(private val context: Context, private val db: FlourishDatabase) 
 
     private suspend fun callEmulator(name: String, data: Map<String, Any?>): Map<*, *> {
         val token = auth?.currentUser?.getIdToken(false)?.await()?.token
-            ?: throw CommunityException(FirebaseFunctionsException.Code.UNAUTHENTICATED, "Sign in first.")
         return withContext(Dispatchers.IO) {
             val url = URI("http://10.0.2.2:5001/demo-flourish/us-central1/$name").toURL()
             val request = url.openConnection() as HttpURLConnection
@@ -63,7 +63,7 @@ class Community(private val context: Context, private val db: FlourishDatabase) 
                 request.readTimeout = 20_000
                 request.doOutput = true
                 request.setRequestProperty("Content-Type", "application/json")
-                request.setRequestProperty("Authorization", "Bearer $token")
+                token?.let { request.setRequestProperty("Authorization", "Bearer $it") }
                 request.outputStream.use { it.write(JSONObject().put("data", JSONObject(data)).toString().toByteArray()) }
                 val success = request.responseCode in 200..299
                 val stream = if (success) request.inputStream else request.errorStream
@@ -371,9 +371,9 @@ class Community(private val context: Context, private val db: FlourishDatabase) 
     }
 
     suspend fun verifyGift(productId: String, token: String): GiftResult {
-        val owner = activeUser()
+        val owner = uid
         val result = call("verifyGift", mapOf("productId" to productId, "token" to token))
-        check(uid == owner) { "Account changed during gift verification." }
+        if (owner != null) check(uid == owner) { "Account changed during gift verification." }
         return GiftResult(
             poolAvailable = result.number("poolAvailable").toInt(),
             alreadyRecorded = result["alreadyRecorded"] == true
@@ -570,6 +570,13 @@ class Community(private val context: Context, private val db: FlourishDatabase) 
             FirebaseFunctionsException.Code.PERMISSION_DENIED, FirebaseFunctionsException.Code.FAILED_PRECONDITION,
             FirebaseFunctionsException.Code.NOT_FOUND)
     }
+}
+
+/** Turns an account name into the community format "First L.", or blank when it has no surname. */
+internal fun suggestedAlias(displayName: String?): String {
+    val parts = displayName?.trim()?.split(Regex("\\s+")).orEmpty()
+    val initial = parts.takeIf { it.size >= 2 }?.last()?.firstOrNull()?.takeIf { it.isLetter() } ?: return ""
+    return "${parts.first()} ${initial.uppercaseChar()}."
 }
 
 internal class CommunityException(val code: FirebaseFunctionsException.Code, message: String, cause: Throwable? = null) :

@@ -563,11 +563,14 @@ exports.verifyPurchase = onCall(options, async request => {
 });
 
 exports.verifyGift = onCall(options, async request => {
-  const uid = verified(request);
   const productId = request.data?.productId;
   if (productId !== sponsorProduct && productId !== supportProduct) {
     throw new HttpsError('invalid-argument', 'Unknown gift product.');
   }
+  // Anyone can sponsor a month: without a verified account the purchase is recorded as a guest gift.
+  const uid = request.auth?.token.email_verified === true ? request.auth.uid : null;
+  if (!uid && productId !== sponsorProduct) throw new HttpsError('unauthenticated', 'A verified email is required.');
+  const owner = uid ?? 'guest';
   const token = text(request.data?.token, 2048, 8);
   const binding = db.collection('giftTokens').doc(stableHash(token));
   if (process.env.FUNCTIONS_EMULATOR === 'true') {
@@ -585,12 +588,13 @@ exports.verifyGift = onCall(options, async request => {
     const totalSponsored = pool.exists ? (pool.get('totalSponsored') ?? 0) : 0;
     const totalClaimed = pool.exists ? (pool.get('totalClaimed') ?? 0) : 0;
     if (bound.exists) {
-      if (bound.get('owner') !== uid) {
+      const prior = bound.get('owner');
+      if (prior !== owner && prior !== 'guest' && owner !== 'guest') {
         throw new HttpsError('permission-denied', 'Gift already linked to another account.');
       }
       return {ok: true, poolAvailable: available, alreadyRecorded: true};
     }
-    transaction.create(binding, {owner: uid, productId, created: now});
+    transaction.create(binding, {owner, productId, created: now});
     if (productId === sponsorProduct) {
       const nextAvailable = available + 1;
       transaction.set(sponsoredPoolRef(), {

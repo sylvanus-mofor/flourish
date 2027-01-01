@@ -19,6 +19,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.net.HttpURLConnection
 import java.net.URI
+import java.time.LocalDate
 import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
@@ -33,6 +34,12 @@ class OfflineTest {
         assertTrue(scripture.search("loved world", version).any { it.reference == "John 3:16" })
         val curated = Content.devotionals + Content.categories.flatMap { Content.recommend(it, "") }
         for (reflection in curated) assertTrue(reflection.title, scripture.read(reflection.scripture, version).isNotEmpty())
+        val daily = DevotionalStore(context).load()
+        val leapYear = LocalDate.of(2024, 1, 1)
+        for (offset in 0L..365L) {
+            val devotional = daily[leapYear.plusDays(offset)]
+            assertTrue(devotional.title, scripture.read(devotional.scripture, version).isNotEmpty())
+        }
     }
 
     @Test fun privateJournalAndAccountScopedOutboxSurviveReopening() = runBlocking {

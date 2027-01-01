@@ -15,8 +15,8 @@ import android.view.Gravity
 import android.view.View
 import android.widget.RemoteViews
 import app.flourish.prayer.data.BibleVersion
+import app.flourish.prayer.data.DevotionalStore
 import app.flourish.prayer.data.Scripture
-import app.flourish.prayer.domain.Content
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -108,12 +108,12 @@ open class DailyVerseWidgetProvider : AppWidgetProvider() {
 
         private suspend fun renderWidgets(context: Context, manager: AppWidgetManager, ids: IntArray) {
             val today = LocalDate.now()
-            val reflection = Content.devotional(today)
+            val devotional = ((context as? FlourishApp)?.devotionals ?: DevotionalStore(context)).load()[today]
             val prefs = context.getSharedPreferences("preferences", 0)
             val version = BibleVersion.fromId(prefs.getString("bibleVersion", null))
             val scripture = (context as? FlourishApp)?.scripture ?: Scripture(context)
             val verses = try {
-                scripture.read(reflection.scripture, version)
+                scripture.read(devotional.scripture, version)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -121,14 +121,14 @@ open class DailyVerseWidgetProvider : AppWidgetProvider() {
                 emptyList()
             }
 
-            val verseText = if (verses.isNotEmpty()) verses.joinToString(" ") { it.text } else reflection.thought
+            val verseText = if (verses.isNotEmpty()) verses.joinToString(" ") { it.text } else devotional.thought
             val referenceText = if (verses.isNotEmpty()) {
                 val first = verses.first()
                 val last = verses.last()
                 val ref = if (first == last) first.reference else "${first.name} ${first.chapter}:${first.first}-${last.last}"
                 "$ref (${version.abbreviation})"
             } else {
-                reflection.title
+                devotional.title
             }
             val dateText = today.format(shortDateFormatter)
 
