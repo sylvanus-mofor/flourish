@@ -118,22 +118,26 @@ private fun FeedbackInbox(community: Community, run: RunAction, notify: suspend 
     var rows by remember { mutableStateOf<List<Map<*, *>>?>(null) }
     var replying by rememberSaveable { mutableStateOf<String?>(null) }
     var reply by rememberSaveable { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
+    val queue = remember { ServerQueue() }
     val now = remember { System.currentTimeMillis() }
     LaunchedEffect(Unit) { run { rows = community.feedbackInbox() } }
+    // The item leaves the inbox at once and returns, with the draft reply, if the server refuses.
     fun answer(id: String, text: String?, message: String) {
-        if (busy) return
+        val before = rows ?: return
+        rows = before.filterNot { it.string("id") == id }
+        replying = null
+        reply = ""
         run {
-            busy = true
-            try {
-                community.answerFeedback(id, text)
-                replying = null
-                reply = ""
-                rows = community.feedbackInbox()
-                notify(message)
-            } finally {
-                busy = false
-            }
+            queue.submit(
+                send = { community.answerFeedback(id, text) },
+                reload = { community.feedbackInbox() },
+                onSynced = { rows = it },
+                onFailed = {
+                    rows = it ?: before
+                    if (text != null) { replying = id; reply = text }
+                }
+            )
+            notify(message)
         }
     }
     AlertDialog(
@@ -157,15 +161,15 @@ private fun FeedbackInbox(community: Community, run: RunAction, notify: suspend 
                             if (replying == id) {
                                 Field(reply, { reply = it }, "Your reply", FEEDBACK_MAX, 3)
                                 Row(horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)) {
-                                    TextButton({ answer(id, reply.trim(), "Reply sent.") }, enabled = !busy && reply.trim().length >= REPLY_MIN) {
+                                    TextButton({ answer(id, reply.trim(), "Reply sent.") }, enabled = reply.trim().length >= REPLY_MIN) {
                                         ActionLabel("Send reply", Icons.AutoMirrored.Filled.Send)
                                     }
                                     TextButton({ replying = null; reply = "" }) { ActionLabel("Cancel", Icons.Filled.Close) }
                                 }
                             } else {
                                 Row(horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)) {
-                                    TextButton({ replying = id; reply = "" }, enabled = !busy) { ActionLabel("Reply", Icons.AutoMirrored.Filled.Send) }
-                                    TextButton({ answer(id, null, "Feedback dismissed.") }, enabled = !busy) {
+                                    TextButton({ replying = id; reply = "" }) { ActionLabel("Reply", Icons.AutoMirrored.Filled.Send) }
+                                    TextButton({ answer(id, null, "Feedback dismissed.") }) {
                                         ActionLabel("Dismiss", Icons.Filled.Close, color = FlourishTokens.Danger)
                                     }
                                 }

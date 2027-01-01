@@ -687,6 +687,7 @@ private fun MemberPage(
                                 "comment" -> "comment"
                                 "reply" -> "reply"
                                 "report" -> "report"
+                                "commentReport" -> "comment report"
                                 "delete" -> "request deletion"
                                 "mentor" -> "mentorship request"
                                 else -> action.kind
@@ -762,6 +763,8 @@ private fun MemberPage(
 
     AnimatedDialog(editing.takeIf { it }) {
         ProfileDialog(member, community.accountPhoto, (member?.plusUntil ?: 0) > now, run, { editing = false }) { alias, city, country, photo ->
+            // A name or place change shows at once and the dialog closes. A photo change waits for the server to confirm it.
+            if (photo == initialPhotoChoice(member, community.accountPhoto)) editing = false
             run { community.profile(alias, city, country, photo); editing = false; notify("Profile updated.") }
         }
     }
@@ -1636,20 +1639,21 @@ private fun Moderation(
     refresh: () -> Unit
 ) {
     var rows by remember { mutableStateOf<Map<*, *>?>(null) }
-    var busy by remember { mutableStateOf(false) }
+    val queue = remember { ServerQueue() }
     LaunchedEffect(Unit) { run { rows = community.call("moderation") } }
+    // The row leaves the list at once and returns if the server refuses.
     fun update(kind: String, id: String, message: String, mentor: String = "", comment: String = "") {
-        if (busy) return
+        val before = rows ?: return
+        rows = before.without(kind, id, comment)
         run {
-            busy = true
-            try {
-                community.call("moderationAction", mapOf("kind" to kind, "id" to id, "mentor" to mentor, "comment" to comment))
-                rows = community.call("moderation")
-                refresh()
-                notify(message)
-            } finally {
-                busy = false
-            }
+            queue.submit(
+                send = { community.call("moderationAction", mapOf("kind" to kind, "id" to id, "mentor" to mentor, "comment" to comment)) },
+                reload = { community.call("moderation") },
+                onSynced = { rows = it },
+                onFailed = { rows = it ?: before }
+            )
+            refresh()
+            notify(message)
         }
     }
     AlertDialog(
@@ -1675,9 +1679,11 @@ private fun Moderation(
                             Text(if (testimony) "${row.string("author")} (testimony)" else row.string("author"), style = MaterialTheme.typography.labelLarge)
                             Text(row.string("text"), style = MaterialTheme.typography.bodyMedium)
                             Row(horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)) {
-                                TextButton({ update("publish", row.string("id"), "$noun published.") }, enabled = !busy)                                 { ActionLabel("Publish", Icons.Filled.CheckCircle) }
-                                TextButton({ update("hide", row.string("id"), "$noun rejected.") }, enabled = !busy) {
-                                                                    ActionLabel("Reject", Icons.Filled.Close, color = FlourishTokens.Danger)
+                                TextButton({ update("publish", row.string("id"), "$noun published.") }) {
+                                    ActionLabel("Publish", Icons.Filled.CheckCircle)
+                                }
+                                TextButton({ update("hide", row.string("id"), "$noun rejected.") }) {
+                                    ActionLabel("Reject", Icons.Filled.Close, color = FlourishTokens.Danger)
                                 }
                             }
                         }
@@ -1694,14 +1700,16 @@ private fun Moderation(
                             Text(row.string("reason"), style = MaterialTheme.typography.bodyMedium)
                             if (row.string("status") == "Pending") {
                                 Row(horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)) {
-                                    TextButton({ update("approveModerator", row.string("id"), "Moderator approved.") }, enabled = !busy)                                     { ActionLabel("Approve", Icons.Filled.CheckCircle) }
-                                    TextButton({ update("rejectModerator", row.string("id"), "Application declined.") }, enabled = !busy) {
-                                                                            ActionLabel("Decline", Icons.Filled.Close, color = FlourishTokens.Danger)
+                                    TextButton({ update("approveModerator", row.string("id"), "Moderator approved.") }) {
+                                        ActionLabel("Approve", Icons.Filled.CheckCircle)
+                                    }
+                                    TextButton({ update("rejectModerator", row.string("id"), "Application declined.") }) {
+                                        ActionLabel("Decline", Icons.Filled.Close, color = FlourishTokens.Danger)
                                     }
                                 }
                             } else {
                                 Text("Approval is in progress. Complete it to finish granting access.", color = FlourishTokens.TextSecondary, style = MaterialTheme.typography.bodySmall)
-                                TextButton({ update("approveModerator", row.string("id"), "Moderator approval completed.") }, enabled = !busy) { ActionLabel("Complete approval", Icons.Filled.CheckCircle) }
+                                TextButton({ update("approveModerator", row.string("id"), "Moderator approval completed.") }) { ActionLabel("Complete approval", Icons.Filled.CheckCircle) }
                             }
                         }
                     }
@@ -1718,18 +1726,18 @@ private fun Moderation(
                             Text("Reason: ${row.string("reason")}", color = FlourishTokens.TextSecondary, style = MaterialTheme.typography.bodySmall)
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(FlourishTokens.Spacing.Small)) {
                                 if (commentId.isNotEmpty()) {
-                                    TextButton({ update("deleteComment", row.string("post"), "Comment deleted.", comment = commentId) }, enabled = !busy) {
+                                    TextButton({ update("deleteComment", row.string("post"), "Comment deleted.", comment = commentId) }) {
                                         ActionLabel("Delete comment", Icons.Filled.Delete, color = FlourishTokens.Danger)
                                     }
                                 } else {
-                                    TextButton({ update("hide", row.string("post"), "Post hidden.") }, enabled = !busy) {
+                                    TextButton({ update("hide", row.string("post"), "Post hidden.") }) {
                                         ActionLabel("Hide post", Icons.Filled.VisibilityOff, color = FlourishTokens.Danger)
                                     }
-                                    TextButton({ update("delete", row.string("post"), "Post deleted. Reporters were notified.") }, enabled = !busy) {
+                                    TextButton({ update("delete", row.string("post"), "Post deleted. Reporters were notified.") }) {
                                         ActionLabel("Delete post", Icons.Filled.Delete, color = FlourishTokens.Danger)
                                     }
                                 }
-                                TextButton({ update("resolve", row.string("id"), "Report resolved.") }, enabled = !busy) { ActionLabel("Resolve", Icons.Filled.CheckCircle) }
+                                TextButton({ update("resolve", row.string("id"), "Report resolved.") }) { ActionLabel("Resolve", Icons.Filled.CheckCircle) }
                             }
                         }
                     }
@@ -1754,6 +1762,25 @@ private fun Moderation(
         },
         confirmButton = { TextButton(close) { ActionLabel("Close", Icons.Filled.Close) } }
     )
+}
+
+private fun Map<*, *>.without(kind: String, id: String, comment: String): Map<*, *> {
+    fun drop(key: String, match: (Map<*, *>) -> Boolean) =
+        key to (get(key) as? List<*>)?.filterNot { (it as? Map<*, *>)?.let(match) == true }
+    val changed = when (kind) {
+        "publish", "hide" -> listOf(drop("pending") { it.optString("id") == id })
+        "delete" -> listOf(drop("pending") { it.optString("id") == id }, drop("reports") { it.optString("post") == id })
+        "deleteComment" -> listOf(drop("reports") { it.optString("post") == id && it.optString("comment") == comment })
+        "resolve" -> listOf(drop("reports") { it.optString("id") == id })
+        "approveModerator", "rejectModerator" -> listOf(drop("applications") { it.optString("id") == id })
+        "match" -> listOf(drop("matches") { it.optString("id") == id })
+        else -> emptyList()
+    }
+    val source = this
+    return buildMap<Any?, Any?> {
+        putAll(source)
+        changed.forEach { (key, list) -> if (list != null) put(key, list) }
+    }
 }
 
 @Composable

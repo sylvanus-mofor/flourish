@@ -12,6 +12,7 @@ import com.google.firebase.functions.FirebaseFunctions
 import com.google.firebase.functions.FirebaseFunctionsException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -113,20 +114,30 @@ class Community(private val context: Context, private val db: FlourishDatabase) 
 
     suspend fun profile(alias: String, city: String, country: String, photo: String = PHOTO_NONE) {
         val owner = activeUser()
-        val result = call("profile", mapOf("alias" to alias, "city" to city, "country" to country, "photo" to photo))
+        // Name and place show at once and revert if the server refuses. The photo waits for the server, which validates it.
+        val previous = store.currentMember(owner)
+        if (previous != null) showProfile(owner, previous.copy(alias = alias, city = city, country = country))
+        val result = try {
+            call("profile", mapOf("alias" to alias, "city" to city, "country" to country, "photo" to photo))
+        } catch (e: Exception) {
+            if (previous != null) withContext(NonCancellable) { showProfile(owner, previous) }
+            throw e
+        }
         check(owner == uid) { "Account changed while saving." }
         val saved = result.member(owner)
-        db.withTransaction {
-            store.save(saved)
-            // Show the new photo and name everywhere on this device now instead of waiting for the next sync.
-            store.setOwnAuthorPhoto(owner, saved.photo)
-            store.publishedIds(owner).forEach { post ->
-                store.updatePreview(owner, post, sha256("$post:$owner"), saved.alias, saved.photo)
-            }
-        }
+        showProfile(owner, saved)
         schedule(owner)
         check(photo == PHOTO_NONE || photo == PHOTO_KEEP || saved.photo.isNotBlank()) {
             "Your photo could not be saved. Please try again."
+        }
+    }
+
+    private suspend fun showProfile(owner: String, member: Member) = db.withTransaction {
+        store.save(member)
+        // Show the new photo and name everywhere on this device now instead of waiting for the next sync.
+        store.setOwnAuthorPhoto(owner, member.photo)
+        store.publishedIds(owner).forEach { post ->
+            store.updatePreview(owner, post, sha256("$post:$owner"), member.alias, member.photo)
         }
     }
 
@@ -257,7 +268,8 @@ class Community(private val context: Context, private val db: FlourishDatabase) 
     // A repeated send means an earlier attempt already reached the server, so it counts as delivered.
     private suspend fun sendComment(action: Outbox) {
         val (post, comment) = action.target.split("/").let { it[0] to it.getOrNull(1) }
-        val data = mutableMapOf<String, Any?>("post" to post, "kind" to action.kind, "text" to action.body)
+        val kind = if (action.kind == COMMENT_REPORT) "report" else action.kind
+        val data = mutableMapOf<String, Any?>("post" to post, "kind" to kind, "text" to action.body)
         if (comment != null) data["comment"] = comment
         try {
             call("testimonyComment", data)
@@ -279,9 +291,16 @@ class Community(private val context: Context, private val db: FlourishDatabase) 
         commentsFetchedAt.remove("$owner:$post")
     }
 
+    // Queued like post reports, so it sends when online. The server keeps one report per member and comment.
     suspend fun reportComment(post: String, comment: String, reason: String) {
-        activeUser()
-        call("testimonyComment", mapOf("post" to post, "kind" to "report", "comment" to comment, "text" to reason))
+        val owner = activeUser()
+        val target = "$post/$comment"
+        val queued = db.withTransaction {
+            if (store.hasQueued(owner, COMMENT_REPORT, target)) return@withTransaction false
+            store.enqueue(action(owner, COMMENT_REPORT, target, reason))
+            true
+        }
+        if (queued) schedule(owner, periodic = false)
     }
 
     suspend fun report(post: String, reason: String) {
@@ -303,15 +322,22 @@ class Community(private val context: Context, private val db: FlourishDatabase) 
         schedule(owner, periodic = false)
     }
 
+    // The post leaves the wall at once and comes back if the server refuses. Cached comments and supporters reload when opened.
     suspend fun moderatorDelete(post: String) {
         val owner = activeUser()
-        call("moderationAction", mapOf("kind" to "delete", "id" to post))
-        check(uid == owner) { "Account changed while deleting." }
-        db.withTransaction {
+        val removed = db.withTransaction {
+            val row = store.currentPost(owner, post)
             store.deletePost(owner, post)
             store.clearOrphanReceipts(owner)
             store.clearOrphanPreviews(owner)
             store.clearOrphanComments(owner)
+            row
+        }
+        try {
+            call("moderationAction", mapOf("kind" to "delete", "id" to post))
+        } catch (e: Exception) {
+            if (removed != null) withContext(NonCancellable) { store.save(removed) }
+            throw e
         }
     }
 
@@ -492,7 +518,7 @@ class Community(private val context: Context, private val db: FlourishDatabase) 
         for (action in store.waiting(owner)) {
             if (uid != owner) return@withLock
             val status = try {
-                if (action.kind == "comment" || action.kind == "reply") {
+                if (action.kind == "comment" || action.kind == "reply" || action.kind == COMMENT_REPORT) {
                     sendComment(action)
                     "Sent"
                 } else call("submit", mapOf(
@@ -564,6 +590,7 @@ class Community(private val context: Context, private val db: FlourishDatabase) 
         const val PHOTO_NONE = "none"
         const val PHOTO_ACCOUNT = "account"
         const val PHOTO_KEEP = "keep"
+        private const val COMMENT_REPORT = "commentReport"
         private const val STALE_AFTER_MS = 5 * 60_000L
         private const val COMMENTS_STALE_MS = 2 * 60_000L
         private val permanentErrors = setOf(FirebaseFunctionsException.Code.INVALID_ARGUMENT,
@@ -581,6 +608,44 @@ internal fun suggestedAlias(displayName: String?): String {
 
 internal class CommunityException(val code: FirebaseFunctionsException.Code, message: String, cause: Throwable? = null) :
     Exception(message, cause)
+
+/**
+ * Runs server calls one at a time behind optimistic list edits. Only the last waiting call reloads,
+ * so a reload never brings back a row whose call is still queued. [onSynced] receives the reloaded
+ * state after a success. [onFailed] receives it after a failure, or null when it could not be loaded,
+ * and the error then propagates.
+ */
+internal class ServerQueue {
+    private val lock = Mutex()
+    private var waiting = 0
+
+    suspend fun <T : Any> submit(
+        send: suspend () -> Unit,
+        reload: suspend () -> T,
+        onSynced: (T) -> Unit,
+        onFailed: (T?) -> Unit
+    ) {
+        waiting++
+        try {
+            lock.withLock {
+                try {
+                    send()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    onFailed(if (waiting == 1) quietly(reload) else null)
+                    throw e
+                }
+                if (waiting == 1) quietly(reload)?.let(onSynced)
+            }
+        } finally {
+            waiting--
+        }
+    }
+
+    private suspend fun <T : Any> quietly(load: suspend () -> T): T? =
+        try { load() } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+}
 
 data class ModeratorApplicationStatus(val status: String, val canApply: Boolean)
 data class GiftResult(val poolAvailable: Int, val alreadyRecorded: Boolean)

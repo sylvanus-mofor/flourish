@@ -117,6 +117,7 @@ interface Store {
     @Query("SELECT * FROM Member WHERE uid=:uid") suspend fun currentMember(uid: String): Member?
     @Upsert suspend fun save(member: Member)
     @Query("SELECT * FROM WallPost WHERE owner=:uid ORDER BY created DESC") fun wall(uid: String): Flow<List<WallPost>>
+    @Query("SELECT * FROM WallPost WHERE owner=:uid AND id=:id") suspend fun currentPost(uid: String, id: String): WallPost?
     @Query("SELECT id FROM WallPost WHERE owner=:uid AND status='Published' AND kind='prayer' ORDER BY created DESC LIMIT 40") suspend fun publishedIds(uid: String): List<String>
     @Query("DELETE FROM WallPost WHERE owner=:uid AND status NOT IN ('Queued','Not sent')") suspend fun clearWall(uid: String)
     @Upsert suspend fun save(posts: List<WallPost>)

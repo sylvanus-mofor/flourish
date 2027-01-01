@@ -48,3 +48,6 @@ application_default_credentials.json
 *.pfx
 *.pem
 *.key
+
+#promotion codes
+/promotion_codes.csv
